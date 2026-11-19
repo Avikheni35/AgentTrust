@@ -29,17 +29,24 @@ async def _obtain_jwt(base_url: str, auth_config: dict) -> str:
     login_path = auth_config.get("login_path", "/api/auth/login")
     if login_path.startswith("http"):
         login_url = login_path
+    elif login_path.startswith("/"):
+        # Absolute path — resolve from server root, not API base
+        from urllib.parse import urlparse
+        p = urlparse(base_url)
+        login_url = f"{p.scheme}://{p.netloc}{login_path}"
     else:
-        login_url = base_url.rstrip("/") + "/" + login_path.lstrip("/")
+        login_url = base_url.rstrip("/") + "/" + login_path
 
-    username_field = auth_config.get("username_field", "username")
+    username_field = auth_config.get("username_field", "email")
     password_field = auth_config.get("password_field", "password")
     token_field = auth_config.get("token_field", "accessToken")
 
+    extra = auth_config.get("login_extra", {})
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(login_url, json={
             username_field: auth_config.get("username", ""),
             password_field: auth_config.get("password", ""),
+            **extra,
         })
         resp.raise_for_status()
         return resp.json()[token_field]

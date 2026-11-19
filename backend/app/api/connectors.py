@@ -48,6 +48,15 @@ class ConnectorCreate(BaseModel):
     endpoint_groups: list[EndpointGroupIn] = []
 
 
+class ConnectorUpdate(BaseModel):
+    name: str | None = None
+    base_url: str | None = None
+    auth_type: str | None = None
+    auth_config: dict | None = None
+    sync_schedule: str | None = None
+    endpoint_groups: list[EndpointGroupIn] | None = None  # replaces all groups when provided
+
+
 class EndpointGroupUpdate(BaseModel):
     enabled: bool | None = None
     sensitivity: str | None = None
@@ -205,6 +214,56 @@ async def get_connector(
             for g in groups
         ],
     }
+
+
+@router.patch("/{connector_id}")
+async def update_connector(
+    connector_id: str,
+    body: ConnectorUpdate,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    _require_admin(user)
+    result = await db.execute(
+        select(Connector).where(Connector.id == connector_id, Connector.tenant_id == user.tenant_id)
+    )
+    connector = result.scalar_one_or_none()
+    if not connector:
+        raise HTTPException(status_code=404, detail="Connector not found")
+
+    if body.name is not None:
+        connector.name = body.name
+    if body.base_url is not None:
+        connector.base_url = body.base_url.rstrip("/")
+    if body.auth_type is not None:
+        connector.auth_type = body.auth_type
+    if body.auth_config is not None:
+        connector.auth_config = body.auth_config
+    if body.sync_schedule is not None:
+        connector.sync_schedule = body.sync_schedule
+
+    if body.endpoint_groups is not None:
+        # Replace all groups
+        existing = await db.execute(
+            select(ConnectorEndpointGroup).where(ConnectorEndpointGroup.connector_id == connector_id)
+        )
+        for g in existing.scalars().all():
+            await db.delete(g)
+        for grp in body.endpoint_groups:
+            db.add(ConnectorEndpointGroup(
+                id=str(uuid.uuid4()),
+                connector_id=connector.id,
+                name=grp.name,
+                category=grp.category,
+                enabled=grp.enabled,
+                sensitivity=grp.sensitivity,
+                department=grp.department,
+                endpoints=grp.endpoints,
+            ))
+
+    connector.status = "idle"
+    await db.commit()
+    return {"id": connector.id, "name": connector.name, "status": connector.status}
 
 
 @router.patch("/{connector_id}/groups/{group_id}")

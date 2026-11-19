@@ -138,6 +138,21 @@ export async function getConnector(token: string, id: string) {
   return request<import("./types").Connector>(`/connectors/${id}`, token);
 }
 
+export async function updateConnector(token: string, id: string, body: {
+  name?: string;
+  base_url?: string;
+  auth_type?: string;
+  auth_config?: Record<string, unknown>;
+  sync_schedule?: string;
+  endpoint_groups?: {
+    name: string; category: string; enabled: boolean;
+    sensitivity: string; department?: string;
+    endpoints: { path: string; name_field: string; content_fields: string[] }[];
+  }[];
+}) {
+  return request(`/connectors/${id}`, token, { method: "PATCH", body: JSON.stringify(body) });
+}
+
 export async function triggerSync(token: string, id: string) {
   return request(`/connectors/${id}/sync`, token, { method: "POST" });
 }

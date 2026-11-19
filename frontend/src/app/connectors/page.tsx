@@ -1,15 +1,17 @@
 "use client";
 
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, ChevronUp, Loader2, Plus, RefreshCw, Trash2, Unplug, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Loader2, Pencil, Plus, RefreshCw, Trash2, Unplug, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   createConnector,
   deleteConnector,
   discoverConnector,
+  getConnector,
   getConnectorLogs,
   listConnectors,
   triggerSync,
+  updateConnector,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Connector, ConnectorSyncLog, DiscoveredGroup } from "@/lib/types";
@@ -39,6 +41,7 @@ export default function ConnectorsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showWizard, setShowWizard] = useState(false);
+  const [editingConnector, setEditingConnector] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [logs, setLogs] = useState<Record<string, ConnectorSyncLog[]>>({});
   const [syncing, setSyncing] = useState<Record<string, boolean>>({});
@@ -146,6 +149,13 @@ export default function ConnectorsPage() {
                     Sync now
                   </button>
                   <button
+                    onClick={() => setEditingConnector(c.id)}
+                    className="rounded-lg border border-gray-200 p-1.5 text-gray-400 hover:bg-blue-50 hover:text-blue-600 transition-colors"
+                    title="Edit connector"
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button
                     onClick={() => toggleExpand(c.id)}
                     className="rounded-lg border border-gray-200 p-1.5 text-gray-400 hover:bg-gray-50 transition-colors"
                   >
@@ -197,9 +207,188 @@ export default function ConnectorsPage() {
           onCreated={() => { setShowWizard(false); refresh(); }}
         />
       )}
+      {editingConnector && (
+        <EditConnectorModal
+          token={token!}
+          connectorId={editingConnector}
+          onClose={() => setEditingConnector(null)}
+          onSaved={() => { setEditingConnector(null); refresh(); }}
+        />
+      )}
     </div>
   );
 }
+
+// ── Edit Connector Modal ──────────────────────────────────────────────────────
+
+function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
+  token: string;
+  connectorId: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [name, setName] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [authType, setAuthType] = useState("api_key");
+  const [authConfig, setAuthConfig] = useState<Record<string, unknown>>({});
+  const [groups, setGroups] = useState<{ id?: string; name: string; category: string; enabled: boolean; sensitivity: string; paths: string }[]>([]);
+
+  useEffect(() => {
+    getConnector(token, connectorId).then((c) => {
+      setName(c.name);
+      setBaseUrl(c.base_url);
+      setAuthType(c.auth_type);
+      setAuthConfig((c as unknown as Record<string, unknown>).auth_config as Record<string, unknown> ?? {});
+      setGroups((c.endpoint_groups ?? []).map((g) => ({
+        id: g.id,
+        name: g.name,
+        category: g.category,
+        enabled: g.enabled,
+        sensitivity: g.sensitivity,
+        paths: (g.endpoints as { path: string }[]).map((e) => e.path).join("\n"),
+      })));
+      setLoading(false);
+    }).catch(() => { setError("Failed to load connector"); setLoading(false); });
+  }, [connectorId, token]); // eslint-disable-line
+
+  function addGroup() {
+    setGroups((p) => [...p, { name: "New Group", category: `custom_${Date.now()}`, enabled: true, sensitivity: "internal", paths: "" }]);
+  }
+
+  function removeGroup(idx: number) {
+    setGroups((p) => p.filter((_, i) => i !== idx));
+  }
+
+  async function handleSave() {
+    setSaving(true);
+    setError(null);
+    try {
+      const endpoint_groups = groups.map((g) => ({
+        name: g.name,
+        category: g.category,
+        enabled: g.enabled,
+        sensitivity: g.sensitivity,
+        endpoints: g.paths.split("\n").map((p) => p.trim()).filter((p) => p.startsWith("/")).map((path) => ({
+          path,
+          name_field: "id",
+          content_fields: ["name", "description", "amount", "status"],
+        })),
+      }));
+      await updateConnector(token, connectorId, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, endpoint_groups });
+      onSaved();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4">
+          <h2 className="font-semibold text-gray-900">Edit Connector</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">✕</button>
+        </div>
+
+        <div className="px-6 py-5 space-y-4 max-h-[70vh] overflow-y-auto">
+          {error && <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-700">{error}</div>}
+          {loading ? (
+            <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-gray-400" /></div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Name</label>
+                  <input value={name} onChange={(e) => setName(e.target.value)}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Auth type</label>
+                  <select value={authType} onChange={(e) => setAuthType(e.target.value)}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500">
+                    <option value="api_key">API Key</option>
+                    <option value="bearer">Bearer Token</option>
+                    <option value="basic">Basic Auth</option>
+                    <option value="oauth2">OAuth 2.0</option>
+                    <option value="jwt_login">JWT Login</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Base URL</label>
+                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+              </div>
+
+              {/* Auth config — editable as JSON */}
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Auth config (JSON)</label>
+                <textarea
+                  rows={4}
+                  value={JSON.stringify(authConfig, null, 2)}
+                  onChange={(e) => { try { setAuthConfig(JSON.parse(e.target.value)); } catch { /* ignore invalid JSON while typing */ } }}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs font-mono outline-none focus:border-blue-500 resize-none"
+                />
+                <p className="text-xs text-gray-400 mt-0.5">For JWT Login: {'{'}
+                  "username","password","login_path","token_field","login_extra": {'{'}...{'}'}{'}'}</p>
+              </div>
+
+              {/* Groups */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Endpoint groups</label>
+                  <button onClick={addGroup} className="text-xs text-blue-600 hover:underline">+ Add group</button>
+                </div>
+                <div className="space-y-3">
+                  {groups.map((g, idx) => (
+                    <div key={idx} className="rounded-lg border border-gray-200 px-4 py-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input type="checkbox" checked={g.enabled}
+                          onChange={(e) => setGroups((p) => p.map((x, i) => i === idx ? { ...x, enabled: e.target.checked } : x))}
+                          className="h-4 w-4 rounded" />
+                        <input value={g.name}
+                          onChange={(e) => setGroups((p) => p.map((x, i) => i === idx ? { ...x, name: e.target.value } : x))}
+                          className="flex-1 text-sm font-medium text-gray-800 border-0 outline-none bg-transparent" />
+                        <select value={g.sensitivity}
+                          onChange={(e) => setGroups((p) => p.map((x, i) => i === idx ? { ...x, sensitivity: e.target.value } : x))}
+                          className="rounded border border-gray-200 px-2 py-1 text-xs outline-none focus:border-blue-500">
+                          {SENSITIVITY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                        <button onClick={() => removeGroup(idx)} className="text-gray-300 hover:text-red-500 transition-colors">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <textarea rows={3} value={g.paths}
+                        onChange={(e) => setGroups((p) => p.map((x, i) => i === idx ? { ...x, paths: e.target.value } : x))}
+                        placeholder="/api/sales-invoices&#10;/api/vendor-invoices"
+                        className="w-full rounded border border-gray-200 px-3 py-2 text-xs font-mono outline-none focus:border-blue-500 resize-none" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-3 border-t border-gray-100 px-6 py-4">
+          <button onClick={onClose} className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+            Cancel
+          </button>
+          <button onClick={handleSave} disabled={saving || loading}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2">
+            {saving ? <><Loader2 className="h-4 w-4 animate-spin" />Saving…</> : "Save"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 // ── Add Connector Wizard ──────────────────────────────────────────────────────
 
@@ -418,10 +607,11 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-gray-500 mb-1">Service account username</label>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Username / email</label>
                   <input
                     value={authConfig.username ?? ""}
                     onChange={(e) => setAuthConfig((p) => ({ ...p, username: e.target.value }))}
+                    placeholder="service@company.com"
                     className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
                   />
                 </div>
@@ -436,15 +626,45 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
                   />
                 </div>
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Username field name</label>
+                  <input
+                    value={authConfig.username_field ?? "email"}
+                    onChange={(e) => setAuthConfig((p) => ({ ...p, username_field: e.target.value }))}
+                    placeholder="email"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  />
+                  <p className="text-xs text-gray-400 mt-0.5">Field name in login body</p>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Token field in response</label>
+                  <input
+                    value={authConfig.token_field ?? "accessToken"}
+                    onChange={(e) => setAuthConfig((p) => ({ ...p, token_field: e.target.value }))}
+                    placeholder="accessToken"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  />
+                  <p className="text-xs text-gray-400 mt-0.5">Field in login response</p>
+                </div>
+              </div>
               <div>
-                <label className="block text-xs font-medium text-gray-500 mb-1">Token field in response</label>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Extra login fields (JSON)</label>
                 <input
-                  value={authConfig.token_field ?? "accessToken"}
-                  onChange={(e) => setAuthConfig((p) => ({ ...p, token_field: e.target.value }))}
-                  placeholder="accessToken"
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  value={authConfig.login_extra_raw ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    try {
+                      const parsed = raw ? JSON.parse(raw) : {};
+                      setAuthConfig((p) => ({ ...p, login_extra_raw: raw, login_extra: parsed }));
+                    } catch {
+                      setAuthConfig((p) => ({ ...p, login_extra_raw: raw }));
+                    }
+                  }}
+                  placeholder='{"tenantCode": "demo"}'
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
                 />
-                <p className="text-xs text-gray-400 mt-0.5">JSON field returned by the login endpoint that holds the JWT</p>
+                <p className="text-xs text-gray-400 mt-0.5">Additional fields required by the login endpoint</p>
               </div>
             </div>
           )}
