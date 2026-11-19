@@ -10,7 +10,7 @@ import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.connectors.discovery import _make_headers
+from app.connectors.discovery import _make_headers, _obtain_jwt
 from app.db.models import Connector, ConnectorEndpointGroup, ConnectorSyncLog, Document
 from app.rag.ingestion import ingest_document
 
@@ -45,43 +45,59 @@ async def _fetch_endpoint(
     """Fetch records from a single endpoint, handling pagination."""
     url = base_url.rstrip("/") + path
     records: list[dict] = []
-    params: dict = {}
+    params: dict = {"page": 1, "limit": 50}
+    goto_next = True
 
     for _ in range(20):  # max 20 pages per endpoint
+        if not goto_next:
+            break
         try:
             resp = await client.get(url, headers=headers, params=params, timeout=15)
             if resp.status_code != 200:
                 break
             data = resp.json()
+            goto_next = False  # default: stop after one page unless pagination detected
 
             # Handle common response shapes
             if isinstance(data, list):
                 records.extend(data)
-                break  # no pagination needed
+                goto_next = False
             elif isinstance(data, dict):
                 # Try common list keys
                 for key in ("data", "items", "results", "records", "value"):
                     if key in data and isinstance(data[key], list):
-                        records.extend(data[key])
-                        # Try to get next page
+                        batch = data[key]
+                        records.extend(batch)
+
+                        # Cursor / next-link pagination
                         next_url = data.get("next") or data.get("nextLink")
                         if next_url:
                             url = next_url
                             params = {}
-                        else:
-                            offset = data.get("offset", 0) + len(data[key])
-                            limit = data.get("limit", len(data[key]))
-                            if len(data[key]) < limit:
-                                goto_next = False
+                            break
+
+                        # Page-based pagination (M3 style: {page, limit, total})
+                        if "page" in data and "total" in data:
+                            page_num = int(data.get("page", 1))
+                            limit = int(data.get("limit", len(batch)))
+                            total = int(data.get("total", 0))
+                            if len(records) < total and len(batch) >= limit:
+                                params = {"page": page_num + 1, "limit": limit}
                             else:
-                                params = {"offset": offset, "limit": limit}
-                                goto_next = True
-                            if not goto_next:
-                                break
+                                goto_next = False
+                            break
+
+                        # Offset-based pagination
+                        limit = int(data.get("limit", len(batch)))
+                        if len(batch) < limit:
+                            goto_next = False
+                        else:
+                            offset = int(data.get("offset", 0)) + len(batch)
+                            params = {"offset": offset, "limit": limit}
                         break
                 else:
                     records.append(data)
-                    break
+                    goto_next = False
         except Exception as e:
             log.warning("connector_fetch_error", url=url, error=str(e))
             break
@@ -119,7 +135,10 @@ async def run_sync(connector_id: str, db: AsyncSession) -> ConnectorSyncLog:
         )
         groups = result.scalars().all()
 
-        headers = _make_headers(connector.auth_type, connector.auth_config)
+        bearer = None
+        if connector.auth_type == "jwt_login":
+            bearer = await _obtain_jwt(connector.base_url, connector.auth_config)
+        headers = _make_headers(connector.auth_type, connector.auth_config, bearer)
 
         async with httpx.AsyncClient(follow_redirects=True) as client:
             for group in groups:

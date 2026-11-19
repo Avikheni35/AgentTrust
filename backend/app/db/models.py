@@ -233,7 +233,7 @@ class Connector(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     base_url: Mapped[str] = mapped_column(String(1000), nullable=False)
     auth_type: Mapped[str] = mapped_column(
-        Enum("api_key", "bearer", "basic", "oauth2", name="auth_type_enum"), nullable=False
+        Enum("api_key", "bearer", "basic", "oauth2", "jwt_login", name="auth_type_enum"), nullable=False
     )
     auth_config: Mapped[dict] = mapped_column(JSON, default=dict)  # {header, key} or {username, password} etc.
     spec_url: Mapped[str] = mapped_column(String(1000), nullable=True)

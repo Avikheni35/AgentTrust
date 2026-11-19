@@ -24,12 +24,34 @@ _SPEC_PATHS = [
 _SKIP_CATEGORIES = {"auth", "health", "meta", "schema", "webhook", "internal"}
 
 
-def _make_headers(auth_type: str, auth_config: dict) -> dict:
+async def _obtain_jwt(base_url: str, auth_config: dict) -> str:
+    """Call the ERP login endpoint and return a bearer token."""
+    login_path = auth_config.get("login_path", "/api/auth/login")
+    if login_path.startswith("http"):
+        login_url = login_path
+    else:
+        login_url = base_url.rstrip("/") + "/" + login_path.lstrip("/")
+
+    username_field = auth_config.get("username_field", "username")
+    password_field = auth_config.get("password_field", "password")
+    token_field = auth_config.get("token_field", "accessToken")
+
+    async with httpx.AsyncClient(timeout=10) as client:
+        resp = await client.post(login_url, json={
+            username_field: auth_config.get("username", ""),
+            password_field: auth_config.get("password", ""),
+        })
+        resp.raise_for_status()
+        return resp.json()[token_field]
+
+
+def _make_headers(auth_type: str, auth_config: dict, _bearer_override: str | None = None) -> dict:
     if auth_type == "api_key":
         header = auth_config.get("header", "X-API-Key")
         return {header: auth_config.get("key", "")}
-    if auth_type == "bearer":
-        return {"Authorization": f"Bearer {auth_config.get('token', '')}"}
+    if auth_type in ("bearer", "jwt_login"):
+        token = _bearer_override or auth_config.get("token", "")
+        return {"Authorization": f"Bearer {token}"}
     if auth_type == "basic":
         import base64
         creds = base64.b64encode(
@@ -42,7 +64,10 @@ def _make_headers(auth_type: str, auth_config: dict) -> dict:
 async def discover_spec(base_url: str, auth_type: str, auth_config: dict) -> dict | None:
     """Try known spec paths and return the first valid OpenAPI spec found."""
     base_url = base_url.rstrip("/")
-    headers = _make_headers(auth_type, auth_config)
+    bearer = None
+    if auth_type == "jwt_login":
+        bearer = await _obtain_jwt(base_url, auth_config)
+    headers = _make_headers(auth_type, auth_config, bearer)
 
     async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
         for path in _SPEC_PATHS:
@@ -137,10 +162,13 @@ Endpoints:
 async def validate_connection(base_url: str, auth_type: str, auth_config: dict) -> bool:
     """Quick check that the base URL is reachable with the given credentials."""
     base_url = base_url.rstrip("/")
-    headers = _make_headers(auth_type, auth_config)
-    async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
-        try:
+    try:
+        bearer = None
+        if auth_type == "jwt_login":
+            bearer = await _obtain_jwt(base_url, auth_config)
+        headers = _make_headers(auth_type, auth_config, bearer)
+        async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
             resp = await client.get(base_url, headers=headers)
             return resp.status_code < 500
-        except Exception:
-            return False
+    except Exception:
+        return False

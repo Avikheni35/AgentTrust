@@ -22,10 +22,11 @@ const STATUS_COLORS: Record<string, string> = {
 };
 
 const AUTH_LABELS: Record<string, string> = {
-  api_key: "API Key",
-  bearer:  "Bearer Token",
-  basic:   "Basic Auth",
-  oauth2:  "OAuth 2.0",
+  api_key:   "API Key",
+  bearer:    "Bearer Token",
+  basic:     "Basic Auth",
+  oauth2:    "OAuth 2.0",
+  jwt_login: "JWT Login",
 };
 
 const SENSITIVITY_OPTIONS = ["public", "internal", "confidential", "restricted"];
@@ -217,6 +218,7 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
   const [specUrl, setSpecUrl] = useState<string | null>(null);
   const [discoveredGroups, setDiscoveredGroups] = useState<DiscoveredGroup[]>([]);
   const [selectedGroups, setSelectedGroups] = useState<Record<string, { enabled: boolean; sensitivity: string }>>({});
+  const [groupPaths, setGroupPaths] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -231,20 +233,31 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
       setSpecUrl(res.spec_url ?? null);
       setDiscoveredGroups(res.groups);
       const sel: Record<string, { enabled: boolean; sensitivity: string }> = {};
-      res.groups.forEach((g) => { sel[g.category] = { enabled: true, sensitivity: "internal" }; });
+      const paths: Record<string, string> = {};
+      res.groups.forEach((g) => {
+        sel[g.category] = { enabled: true, sensitivity: "internal" };
+        paths[g.category] = g.endpoints.map((e) => typeof e === "string" ? e : (e as Record<string,string>).path).join("\n");
+      });
       setSelectedGroups(sel);
+      setGroupPaths(paths);
       setStep("configure");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Discovery failed");
+      setStep("configure");  // go to manual configure even on failure
     } finally {
       setDiscovering(false);
     }
   }
 
   function addManualGroup() {
-    const cat = `custom_${Object.keys(selectedGroups).length + 1}`;
-    setDiscoveredGroups((p) => [...p, { name: "Custom Group", category: cat, endpoints: [], suggested_name_field: "id", suggested_content_fields: ["name"] }]);
+    const cat = `custom_${Date.now()}`;
+    setDiscoveredGroups((p) => [...p, { name: "New Group", category: cat, endpoints: [], suggested_name_field: "id", suggested_content_fields: ["name", "description"] }]);
     setSelectedGroups((p) => ({ ...p, [cat]: { enabled: true, sensitivity: "internal" } }));
+    setGroupPaths((p) => ({ ...p, [cat]: "" }));
+  }
+
+  function updateGroupName(cat: string, name: string) {
+    setDiscoveredGroups((p) => p.map((g) => g.category === cat ? { ...g, name } : g));
   }
 
   async function handleSave() {
@@ -254,17 +267,28 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
     try {
       const groups = discoveredGroups
         .filter((g) => selectedGroups[g.category]?.enabled)
-        .map((g) => ({
-          name: g.name,
-          category: g.category,
-          enabled: true,
-          sensitivity: selectedGroups[g.category]?.sensitivity ?? "internal",
-          endpoints: g.endpoints.map((path) => ({
-            path: typeof path === "string" ? path : (path as Record<string,string>).path,
-            name_field: g.suggested_name_field ?? "id",
-            content_fields: g.suggested_content_fields ?? [],
-          })),
-        }));
+        .map((g) => {
+          // Use edited paths from groupPaths state, falling back to discovered endpoints
+          const rawPaths = groupPaths[g.category] ?? "";
+          const paths = rawPaths
+            .split("\n")
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0 && p.startsWith("/"));
+          const finalPaths = paths.length > 0
+            ? paths
+            : g.endpoints.map((e) => typeof e === "string" ? e : (e as Record<string,string>).path);
+          return {
+            name: g.name,
+            category: g.category,
+            enabled: true,
+            sensitivity: selectedGroups[g.category]?.sensitivity ?? "internal",
+            endpoints: finalPaths.map((path) => ({
+              path,
+              name_field: g.suggested_name_field ?? "id",
+              content_fields: g.suggested_content_fields ?? [],
+            })),
+          };
+        });
       await createConnector(token, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, spec_url: specUrl ?? undefined, endpoint_groups: groups });
       onCreated();
     } catch (e: unknown) {
@@ -315,9 +339,10 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
             >
               <option value="api_key">API Key</option>
-              <option value="bearer">Bearer Token</option>
+              <option value="bearer">Bearer Token (static)</option>
               <option value="basic">Basic Auth</option>
               <option value="oauth2">OAuth 2.0</option>
+              <option value="jwt_login">JWT Login (auto-refresh)</option>
             </select>
           </div>
 
@@ -379,6 +404,50 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
               </div>
             </div>
           )}
+          {authType === "jwt_login" && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Login path</label>
+                <input
+                  value={authConfig.login_path ?? "/api/auth/login"}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, login_path: e.target.value }))}
+                  placeholder="/api/auth/login"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+                <p className="text-xs text-gray-400 mt-0.5">Path called to get a token — relative to base URL or a full URL</p>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Service account username</label>
+                  <input
+                    value={authConfig.username ?? ""}
+                    onChange={(e) => setAuthConfig((p) => ({ ...p, username: e.target.value }))}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Password</label>
+                  <input
+                    type="password"
+                    value={authConfig.password ?? ""}
+                    onChange={(e) => setAuthConfig((p) => ({ ...p, password: e.target.value }))}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Token field in response</label>
+                <input
+                  value={authConfig.token_field ?? "accessToken"}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, token_field: e.target.value }))}
+                  placeholder="accessToken"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+                <p className="text-xs text-gray-400 mt-0.5">JSON field returned by the login endpoint that holds the JWT</p>
+              </div>
+            </div>
+          )}
 
           {/* Discover button */}
           {step !== "configure" && (
@@ -405,7 +474,7 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
               )}
               <div className="space-y-2">
                 {discoveredGroups.map((g) => (
-                  <div key={g.category} className="rounded-lg border border-gray-200 px-4 py-3">
+                  <div key={g.category} className="rounded-lg border border-gray-200 px-4 py-3 space-y-2">
                     <div className="flex items-center gap-3">
                       <input
                         type="checkbox"
@@ -413,8 +482,11 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
                         onChange={(e) => setSelectedGroups((p) => ({ ...p, [g.category]: { ...p[g.category], enabled: e.target.checked } }))}
                         className="h-4 w-4 rounded"
                       />
-                      <span className="font-medium text-sm text-gray-800 flex-1">{g.name}</span>
-                      <span className="text-xs text-gray-400">{g.endpoints.length} endpoints</span>
+                      <input
+                        value={g.name}
+                        onChange={(e) => updateGroupName(g.category, e.target.value)}
+                        className="font-medium text-sm text-gray-800 flex-1 border-0 outline-none bg-transparent"
+                      />
                       <select
                         value={selectedGroups[g.category]?.sensitivity ?? "internal"}
                         onChange={(e) => setSelectedGroups((p) => ({ ...p, [g.category]: { ...p[g.category], sensitivity: e.target.value } }))}
@@ -423,6 +495,16 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
                       >
                         {SENSITIVITY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
                       </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs text-gray-400 mb-1">API paths (one per line, e.g. /api/invoices)</label>
+                      <textarea
+                        rows={3}
+                        value={groupPaths[g.category] ?? ""}
+                        onChange={(e) => setGroupPaths((p) => ({ ...p, [g.category]: e.target.value }))}
+                        placeholder="/api/sales-invoices&#10;/api/vendor-invoices"
+                        className="w-full rounded border border-gray-200 px-3 py-2 text-xs font-mono outline-none focus:border-blue-500 resize-none"
+                      />
                     </div>
                   </div>
                 ))}
