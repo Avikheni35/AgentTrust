@@ -21,7 +21,7 @@ import urllib.error
 import urllib.parse
 import os
 
-KEYCLOAK_URL   = "http://localhost:8080"
+KEYCLOAK_URL   = "http://127.0.0.1:8080"
 ADMIN_USER     = "admin"
 ADMIN_PASSWORD = "admin"
 REALM          = "agenttrust"
@@ -79,7 +79,7 @@ def wait_for_keycloak(max_wait=120):
         except Exception:
             print(".", end="", flush=True)
             time.sleep(3)
-    print("\n✗ Keycloak did not start in time. Is it running on port 8080?")
+    print("\nERROR: Keycloak did not start in time. Is it running on port 8080?")
     sys.exit(1)
 
 
@@ -238,44 +238,43 @@ def add_protocol_mappers(token):
         print(f"    {m['name']}: {'exists' if status == 409 else 'created'}")
 
 
-def create_test_user(token):
-    print("  Creating test user admin@agenttrust.io...")
+def _create_user(token, email, first, last, password, role, department):
+    print(f"  Creating {email}...")
     status, _ = request("POST", f"/admin/realms/{REALM}/users", token, {
-        "username":      "admin@agenttrust.io",
-        "email":         "admin@agenttrust.io",
-        "firstName":     "Admin",
-        "lastName":      "User",
+        "username":      email,
+        "email":         email,
+        "firstName":     first,
+        "lastName":      last,
         "enabled":       True,
         "emailVerified": True,
         "attributes": {
-            "tenant_id":  ["tenant_default"],
-            "department": ["it"],
+            "tenant_id":  ["default"],
+            "department": [department],
             "region":     ["EU"],
         },
-        "credentials": [{
-            "type":      "password",
-            "value":     "Admin1234!",
-            "temporary": False,
-        }],
+        "credentials": [{"type": "password", "value": password, "temporary": False}],
     })
     print(f"    {'already exists' if status == 409 else 'created'}")
 
-    # Assign admin role
-    _, users = request("GET", f"/admin/realms/{REALM}/users?username=admin@agenttrust.io", token)
+    _, users = request("GET", f"/admin/realms/{REALM}/users?username={email}", token)
     if not isinstance(users, list) or not users:
         return
     user_id = users[0]["id"]
+    _, role_rep = request("GET", f"/admin/realms/{REALM}/roles/{role}", token)
+    request("POST", f"/admin/realms/{REALM}/users/{user_id}/role-mappings/realm", token, [role_rep])
+    print(f"    assigned role: {role}")
 
-    _, role_rep = request("GET", f"/admin/realms/{REALM}/roles/admin", token)
-    request("POST", f"/admin/realms/{REALM}/users/{user_id}/role-mappings/realm",
-            token, [role_rep])
-    print("    assigned role: admin")
+
+def create_test_user(token):
+    _create_user(token, "admin@agenttrust.io",   "Admin",   "User",    "Admin1234!",   "admin",             "it")
+    _create_user(token, "support@agenttrust.io",  "Support", "Agent",   "Support1234!", "support_agent",     "support")
+    _create_user(token, "finance@agenttrust.io",  "Finance", "Control", "Finance1234!", "finance_controller","finance")
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    print("\n━━━ AgentTrust Keycloak Setup ━━━\n")
+    print("\nAgentTrust Keycloak Setup\n")
 
     wait_for_keycloak()
 
@@ -306,19 +305,14 @@ def main():
         print(f"  KEYCLOAK_CLIENT_SECRET={secret}")
     print("  ✓")
 
-    print(f"""
-━━━ Setup complete ━━━
-
-Realm:    {KEYCLOAK_URL}/realms/{REALM}
-Admin UI: {KEYCLOAK_URL}/admin/{REALM}/console
-
-Test login
-  URL:      http://localhost:3000
-  Email:    admin@agenttrust.io
-  Password: Admin1234!
-
-API docs:  http://localhost:8000/docs
-""")
+    print("\nSetup complete!")
+    print(f"Realm:    {KEYCLOAK_URL}/realms/{REALM}")
+    print(f"Admin UI: {KEYCLOAK_URL}/admin/{REALM}/console")
+    print("\nTest users:")
+    print("  admin@agenttrust.io    / Admin1234!   (admin)")
+    print("  support@agenttrust.io  / Support1234! (support_agent)")
+    print("  finance@agenttrust.io  / Finance1234! (finance_controller)")
+    print(f"\nAPI docs:  http://localhost:8000/docs")
 
 
 if __name__ == "__main__":

@@ -37,20 +37,28 @@ services:
     image: quay.io/keycloak/keycloak:24.0
     container_name: agenttrust_keycloak
     restart: unless-stopped
-    command: start-dev
+    command: start-dev --import-realm
     environment:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
-      KC_DB: dev-mem
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: agenttrust
+      KC_DB_PASSWORD: agenttrust
       JAVA_OPTS_APPEND: "-Xms256m -Xmx512m"
+    volumes:
+      - ./infrastructure/keycloak/realm-import.json:/opt/keycloak/data/import/realm-import.json:ro
     ports:
       - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/health/ready || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 10
-      start_period: 60s
+      start_period: 90s
 
   backend:
     build:
