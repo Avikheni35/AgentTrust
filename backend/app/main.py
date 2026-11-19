@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app.api import agents, approvals, audit, documents, query
+from app.api import agents, approvals, audit, connectors, documents, query
 from app.db.database import AsyncSessionLocal, init_db
 from app.db.models import Tenant
 
@@ -51,6 +51,7 @@ app.include_router(agents.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
 app.include_router(approvals.router, prefix="/v1")
 app.include_router(audit.router, prefix="/v1")
+app.include_router(connectors.router, prefix="/v1")
 
 
 @app.get("/health")

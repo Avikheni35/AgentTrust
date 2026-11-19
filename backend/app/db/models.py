@@ -221,3 +221,63 @@ class AuditEvent(Base):
     def compute_hash(self) -> str:
         data = f"{self.id}{self.tenant_id}{self.event_type}{self.created_at}{self.previous_hash}"
         return hashlib.sha256(data.encode()).hexdigest()
+
+
+# ── Connector ─────────────────────────────────────────────────────────────────
+
+class Connector(Base):
+    __tablename__ = "connectors"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    base_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    auth_type: Mapped[str] = mapped_column(
+        Enum("api_key", "bearer", "basic", "oauth2", name="auth_type_enum"), nullable=False
+    )
+    auth_config: Mapped[dict] = mapped_column(JSON, default=dict)  # {header, key} or {username, password} etc.
+    spec_url: Mapped[str] = mapped_column(String(1000), nullable=True)
+    status: Mapped[str] = mapped_column(String(50), default="idle")  # idle | syncing | error | active
+    sync_schedule: Mapped[str] = mapped_column(String(50), default="0 */6 * * *")  # cron
+    last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    endpoint_groups: Mapped[list["ConnectorEndpointGroup"]] = relationship(
+        back_populates="connector", cascade="all, delete-orphan"
+    )
+    sync_logs: Mapped[list["ConnectorSyncLog"]] = relationship(
+        back_populates="connector", cascade="all, delete-orphan"
+    )
+
+
+class ConnectorEndpointGroup(Base):
+    __tablename__ = "connector_endpoint_groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    connector_id: Mapped[str] = mapped_column(String(36), ForeignKey("connectors.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)   # "Finance", "Procurement"
+    category: Mapped[str] = mapped_column(String(100), nullable=True) # "finance", "procurement"
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sensitivity: Mapped[str] = mapped_column(String(50), default="internal")
+    department: Mapped[str] = mapped_column(String(100), nullable=True)
+    endpoints: Mapped[list] = mapped_column(JSON, default=list)
+    # [{path, method, name_field, content_fields, filters}]
+    record_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    connector: Mapped["Connector"] = relationship(back_populates="endpoint_groups")
+
+
+class ConnectorSyncLog(Base):
+    __tablename__ = "connector_sync_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    connector_id: Mapped[str] = mapped_column(String(36), ForeignKey("connectors.id"), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    records_synced: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(50), default="running")  # running | success | failed
+    error: Mapped[str] = mapped_column(Text, nullable=True)
+
+    connector: Mapped["Connector"] = relationship(back_populates="sync_logs")

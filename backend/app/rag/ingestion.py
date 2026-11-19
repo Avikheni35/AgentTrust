@@ -49,8 +49,10 @@ async def ingest_document(
     tenant_id: str,
     document: Document,
     file_bytes: bytes,
+    file_type_override: str | None = None,
 ) -> int:
-    text = extract_text(file_bytes, document.file_type or "txt")
+    file_type = file_type_override or document.file_type or "txt"
+    text = extract_text(file_bytes, file_type)
     if not text.strip():
         return 0
 

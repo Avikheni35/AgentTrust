@@ -100,6 +100,56 @@ export async function decide(
   });
 }
 
+// ── Connectors ────────────────────────────────────────────────────────────────
+
+export async function discoverConnector(
+  token: string,
+  base_url: string,
+  auth_type: string,
+  auth_config: Record<string, string>
+) {
+  return request("/connectors/discover", token, {
+    method: "POST",
+    body: JSON.stringify({ base_url, auth_type, auth_config }),
+  });
+}
+
+export async function listConnectors(token: string) {
+  return request<import("./types").Connector[]>("/connectors", token);
+}
+
+export async function createConnector(token: string, body: {
+  name: string;
+  base_url: string;
+  auth_type: string;
+  auth_config: Record<string, string>;
+  spec_url?: string;
+  sync_schedule?: string;
+  endpoint_groups: {
+    name: string; category: string; enabled: boolean;
+    sensitivity: string; department?: string;
+    endpoints: { path: string; name_field: string; content_fields: string[] }[];
+  }[];
+}) {
+  return request("/connectors", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function getConnector(token: string, id: string) {
+  return request<import("./types").Connector>(`/connectors/${id}`, token);
+}
+
+export async function triggerSync(token: string, id: string) {
+  return request(`/connectors/${id}/sync`, token, { method: "POST" });
+}
+
+export async function getConnectorLogs(token: string, id: string) {
+  return request<import("./types").ConnectorSyncLog[]>(`/connectors/${id}/logs`, token);
+}
+
+export async function deleteConnector(token: string, id: string) {
+  await request(`/connectors/${id}`, token, { method: "DELETE" });
+}
+
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
 export async function listAuditEvents(

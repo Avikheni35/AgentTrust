@@ -8,26 +8,34 @@ import {
   LogOut,
   MessageSquare,
   ShieldCheck,
+  Unplug,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 
 const nav = [
-  { href: "/chat",      label: "Ask AI",    icon: MessageSquare },
-  { href: "/approvals", label: "Approvals", icon: ClipboardList },
-  { href: "/documents", label: "Documents", icon: FileText },
-  { href: "/audit",     label: "Audit Log", icon: LayoutDashboard },
+  { href: "/chat",       label: "Ask AI",      icon: MessageSquare },
+  { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
+  { href: "/documents",  label: "Documents",   icon: FileText },
+  { href: "/connectors", label: "Connectors",  icon: Unplug },
+  { href: "/audit",      label: "Audit Log",   icon: LayoutDashboard },
 ];
 
 const UPLOAD_ROLES = new Set(["admin", "it_admin", "hr_manager", "finance_controller", "procurement_manager"]);
+const CONNECTOR_ROLES = new Set(["admin", "it_admin"]);
 
 export function Sidebar() {
   const pathname = usePathname();
   const { userEmail, roles, logout } = useAuth();
   const canUpload = roles.some((r) => UPLOAD_ROLES.has(r));
+  const canConnectors = roles.some((r) => CONNECTOR_ROLES.has(r));
 
-  const visibleNav = nav.filter(({ href }) => href !== "/documents" || canUpload);
+  const visibleNav = nav.filter(({ href }) => {
+    if (href === "/documents") return canUpload;
+    if (href === "/connectors") return canConnectors;
+    return true;
+  });
 
   return (
     <aside className="flex h-screen w-56 flex-col bg-slate-900 text-slate-100 shrink-0">

@@ -66,6 +66,48 @@ export interface Document {
   created_at: string;
 }
 
+export interface ConnectorEndpointGroup {
+  id: string;
+  name: string;
+  category: string;
+  enabled: boolean;
+  sensitivity: string;
+  department: string | null;
+  endpoints: Record<string, unknown>[];
+  record_count: number;
+}
+
+export interface Connector {
+  id: string;
+  name: string;
+  base_url: string;
+  auth_type: string;
+  status: string;
+  sync_schedule: string;
+  last_synced_at: string | null;
+  created_at: string;
+  group_count?: number;
+  total_records?: number;
+  endpoint_groups?: ConnectorEndpointGroup[];
+}
+
+export interface ConnectorSyncLog {
+  id: string;
+  started_at: string;
+  finished_at: string | null;
+  records_synced: number;
+  status: string;
+  error: string | null;
+}
+
+export interface DiscoveredGroup {
+  name: string;
+  category: string;
+  endpoints: string[];
+  suggested_name_field: string;
+  suggested_content_fields: string[];
+}
+
 export interface AuditEvent {
   id: string;
   run_id: string | null;

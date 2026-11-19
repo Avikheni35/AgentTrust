@@ -1,0 +1,146 @@
+"""
+OpenAPI spec discovery + AI-assisted endpoint grouping.
+"""
+import json
+from typing import Any
+
+import httpx
+from langchain_openai import ChatOpenAI
+
+from app.config import settings
+
+# Common paths where OpenAPI specs live
+_SPEC_PATHS = [
+    "/openapi.json",
+    "/swagger.json",
+    "/api-docs",
+    "/api/openapi.json",
+    "/api/swagger.json",
+    "/v1/openapi.json",
+    "/docs/openapi.json",
+    "/swagger/v1/swagger.json",
+]
+
+_SKIP_CATEGORIES = {"auth", "health", "meta", "schema", "webhook", "internal"}
+
+
+def _make_headers(auth_type: str, auth_config: dict) -> dict:
+    if auth_type == "api_key":
+        header = auth_config.get("header", "X-API-Key")
+        return {header: auth_config.get("key", "")}
+    if auth_type == "bearer":
+        return {"Authorization": f"Bearer {auth_config.get('token', '')}"}
+    if auth_type == "basic":
+        import base64
+        creds = base64.b64encode(
+            f"{auth_config.get('username','')}:{auth_config.get('password','')}".encode()
+        ).decode()
+        return {"Authorization": f"Basic {creds}"}
+    return {}
+
+
+async def discover_spec(base_url: str, auth_type: str, auth_config: dict) -> dict | None:
+    """Try known spec paths and return the first valid OpenAPI spec found."""
+    base_url = base_url.rstrip("/")
+    headers = _make_headers(auth_type, auth_config)
+
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        for path in _SPEC_PATHS:
+            try:
+                resp = await client.get(f"{base_url}{path}", headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "paths" in data or "swagger" in data or "openapi" in data:
+                        return {"spec": data, "spec_url": f"{base_url}{path}"}
+            except Exception:
+                continue
+    return None
+
+
+def _summarise_spec(spec: dict) -> list[dict]:
+    """Extract a lightweight summary of paths for AI grouping."""
+    paths = spec.get("paths", {})
+    summary = []
+    for path, methods in paths.items():
+        for method, detail in methods.items():
+            if method.upper() not in ("GET", "POST"):
+                continue
+            summary.append({
+                "path": path,
+                "method": method.upper(),
+                "summary": detail.get("summary", ""),
+                "tags": detail.get("tags", []),
+                "operationId": detail.get("operationId", ""),
+            })
+    return summary[:200]  # cap to avoid huge prompts
+
+
+async def group_endpoints(spec: dict) -> list[dict]:
+    """
+    Use GPT to group endpoints into business categories.
+    Returns a list of groups, each with name, category, and endpoints.
+    """
+    summary = _summarise_spec(spec)
+    if not summary:
+        return []
+
+    llm = ChatOpenAI(
+        model=settings.openai_llm_model,
+        api_key=settings.openai_api_key,
+        temperature=0,
+    )
+
+    prompt = f"""You are analysing an enterprise API spec.
+Group the following API endpoints into logical business categories such as Finance, Procurement, HR, Sales, Inventory, Customers, Support, or similar.
+
+Skip endpoints that are purely technical (auth, health checks, schema, webhooks, internal).
+
+For each group return:
+- name: human-readable group name (e.g. "Finance")
+- category: snake_case key (e.g. "finance")
+- endpoints: list of paths that belong to this group
+- suggested_name_field: the JSON field likely to hold a record name/ID (e.g. "invoice_number", "id", "name")
+- suggested_content_fields: list of fields likely to hold meaningful text content
+
+Return ONLY valid JSON, an array of group objects. No explanation.
+
+Endpoints:
+{json.dumps(summary, indent=2)}
+"""
+
+    try:
+        response = await llm.ainvoke(prompt)
+        raw = response.content.strip()
+        # Strip markdown code fences if present
+        if raw.startswith("```"):
+            raw = raw.split("```")[1]
+            if raw.startswith("json"):
+                raw = raw[4:]
+        groups: list[dict] = json.loads(raw)
+        # Filter out technical/skip categories
+        return [
+            g for g in groups
+            if g.get("category", "").lower() not in _SKIP_CATEGORIES
+        ]
+    except Exception:
+        # Fallback: return all GET endpoints as one group
+        get_paths = [e["path"] for e in summary if e["method"] == "GET"]
+        return [{
+            "name": "All Data",
+            "category": "general",
+            "endpoints": get_paths[:20],
+            "suggested_name_field": "id",
+            "suggested_content_fields": ["name", "description", "title"],
+        }]
+
+
+async def validate_connection(base_url: str, auth_type: str, auth_config: dict) -> bool:
+    """Quick check that the base URL is reachable with the given credentials."""
+    base_url = base_url.rstrip("/")
+    headers = _make_headers(auth_type, auth_config)
+    async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
+        try:
+            resp = await client.get(base_url, headers=headers)
+            return resp.status_code < 500
+        except Exception:
+            return False

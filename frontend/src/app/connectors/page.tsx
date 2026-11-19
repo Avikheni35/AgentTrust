@@ -1,0 +1,452 @@
+"use client";
+
+import clsx from "clsx";
+import { CheckCircle2, ChevronDown, ChevronUp, Loader2, Plus, RefreshCw, Trash2, Unplug, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  createConnector,
+  deleteConnector,
+  discoverConnector,
+  getConnectorLogs,
+  listConnectors,
+  triggerSync,
+} from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import type { Connector, ConnectorSyncLog, DiscoveredGroup } from "@/lib/types";
+
+const STATUS_COLORS: Record<string, string> = {
+  active:   "bg-green-100 text-green-700",
+  idle:     "bg-gray-100 text-gray-600",
+  syncing:  "bg-blue-100 text-blue-700",
+  error:    "bg-red-100 text-red-700",
+};
+
+const AUTH_LABELS: Record<string, string> = {
+  api_key: "API Key",
+  bearer:  "Bearer Token",
+  basic:   "Basic Auth",
+  oauth2:  "OAuth 2.0",
+};
+
+const SENSITIVITY_OPTIONS = ["public", "internal", "confidential", "restricted"];
+
+type Step = "url" | "auth" | "discover" | "configure" | "done";
+
+export default function ConnectorsPage() {
+  const { token } = useAuth();
+  const [connectors, setConnectors] = useState<Connector[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showWizard, setShowWizard] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [logs, setLogs] = useState<Record<string, ConnectorSyncLog[]>>({});
+  const [syncing, setSyncing] = useState<Record<string, boolean>>({});
+
+  async function refresh() {
+    if (!token) return;
+    setLoading(true);
+    try { setConnectors(await listConnectors(token)); }
+    catch (e: unknown) { setError(e instanceof Error ? e.message : "Failed to load"); }
+    finally { setLoading(false); }
+  }
+
+  useEffect(() => { refresh(); }, [token]); // eslint-disable-line
+
+  async function handleSync(id: string) {
+    if (!token) return;
+    setSyncing((p) => ({ ...p, [id]: true }));
+    try {
+      await triggerSync(token, id);
+      setTimeout(refresh, 2000);
+    } catch (e: unknown) { setError(e instanceof Error ? e.message : "Sync failed"); }
+    finally { setSyncing((p) => ({ ...p, [id]: false })); }
+  }
+
+  async function handleDelete(id: string, name: string) {
+    if (!token || !confirm(`Delete connector "${name}"? All synced documents from this connector will be removed.`)) return;
+    try {
+      await deleteConnector(token, id);
+      setConnectors((p) => p.filter((c) => c.id !== id));
+    } catch (e: unknown) { setError(e instanceof Error ? e.message : "Delete failed"); }
+  }
+
+  async function loadLogs(id: string) {
+    if (!token || logs[id]) return;
+    try {
+      const l = await getConnectorLogs(token, id);
+      setLogs((p) => ({ ...p, [id]: l }));
+    } catch { /* ignore */ }
+  }
+
+  function toggleExpand(id: string) {
+    if (expandedId === id) { setExpandedId(null); return; }
+    setExpandedId(id);
+    loadLogs(id);
+  }
+
+  return (
+    <div className="max-w-5xl mx-auto px-6 py-8">
+      <div className="mb-6 flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-semibold text-gray-900">Connectors</h1>
+          <p className="text-sm text-gray-500">Connect external systems — AgentTrust syncs their data and applies your policies automatically.</p>
+        </div>
+        <button
+          onClick={() => setShowWizard(true)}
+          className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition-colors"
+        >
+          <Plus className="h-4 w-4" />
+          Add connector
+        </button>
+      </div>
+
+      {error && <div className="mb-4 rounded-lg bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-700">{error}</div>}
+
+      {loading ? (
+        <div className="flex items-center justify-center py-20">
+          <Loader2 className="h-6 w-6 animate-spin text-gray-400" />
+        </div>
+      ) : connectors.length === 0 ? (
+        <div className="rounded-xl border-2 border-dashed border-gray-200 py-20 text-center">
+          <Unplug className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+          <p className="text-sm font-medium text-gray-500">No connectors yet</p>
+          <p className="text-xs text-gray-400 mt-1">Add your first connector to start syncing external data</p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {connectors.map((c) => (
+            <div key={c.id} className="rounded-xl border border-gray-200 bg-white overflow-hidden">
+              <div className="flex items-center gap-4 px-5 py-4">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-3">
+                    <span className="font-medium text-gray-900 truncate">{c.name}</span>
+                    <span className={clsx("rounded-full px-2 py-0.5 text-xs font-medium", STATUS_COLORS[c.status] ?? STATUS_COLORS.idle)}>
+                      {c.status}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-3 text-xs text-gray-400">
+                    <span className="truncate">{c.base_url}</span>
+                    <span>·</span>
+                    <span>{AUTH_LABELS[c.auth_type] ?? c.auth_type}</span>
+                    <span>·</span>
+                    <span>{c.group_count} group{c.group_count !== 1 ? "s" : ""}</span>
+                    <span>·</span>
+                    <span>{c.total_records?.toLocaleString()} records</span>
+                    {c.last_synced_at && <><span>·</span><span>Last synced {new Date(c.last_synced_at).toLocaleString()}</span></>}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => handleSync(c.id)}
+                    disabled={syncing[c.id] || c.status === "syncing"}
+                    className="flex items-center gap-1.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
+                  >
+                    {syncing[c.id] ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+                    Sync now
+                  </button>
+                  <button
+                    onClick={() => toggleExpand(c.id)}
+                    className="rounded-lg border border-gray-200 p-1.5 text-gray-400 hover:bg-gray-50 transition-colors"
+                  >
+                    {expandedId === c.id ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                  </button>
+                  <button
+                    onClick={() => handleDelete(c.id, c.name)}
+                    className="rounded-lg border border-gray-200 p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {expandedId === c.id && (
+                <div className="border-t border-gray-100 px-5 py-4">
+                  <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Sync History</p>
+                  {!logs[c.id] ? (
+                    <div className="flex items-center gap-2 text-xs text-gray-400"><Loader2 className="h-3 w-3 animate-spin" /> Loading...</div>
+                  ) : logs[c.id].length === 0 ? (
+                    <p className="text-xs text-gray-400">No syncs yet</p>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {logs[c.id].map((l) => (
+                        <div key={l.id} className="flex items-center gap-3 text-xs">
+                          {l.status === "success"
+                            ? <CheckCircle2 className="h-3.5 w-3.5 text-green-500 shrink-0" />
+                            : l.status === "failed"
+                            ? <XCircle className="h-3.5 w-3.5 text-red-500 shrink-0" />
+                            : <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500 shrink-0" />}
+                          <span className="text-gray-500">{new Date(l.started_at).toLocaleString()}</span>
+                          <span className="text-gray-700 font-medium">{l.records_synced} records</span>
+                          {l.error && <span className="text-red-600 truncate">{l.error}</span>}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {showWizard && (
+        <AddConnectorWizard
+          token={token!}
+          onClose={() => setShowWizard(false)}
+          onCreated={() => { setShowWizard(false); refresh(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+// ── Add Connector Wizard ──────────────────────────────────────────────────────
+
+function AddConnectorWizard({ token, onClose, onCreated }: {
+  token: string;
+  onClose: () => void;
+  onCreated: () => void;
+}) {
+  const [step, setStep] = useState<Step>("url");
+  const [name, setName] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [authType, setAuthType] = useState("api_key");
+  const [authConfig, setAuthConfig] = useState<Record<string, string>>({});
+  const [discovering, setDiscovering] = useState(false);
+  const [specFound, setSpecFound] = useState(false);
+  const [specUrl, setSpecUrl] = useState<string | null>(null);
+  const [discoveredGroups, setDiscoveredGroups] = useState<DiscoveredGroup[]>([]);
+  const [selectedGroups, setSelectedGroups] = useState<Record<string, { enabled: boolean; sensitivity: string }>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleDiscover() {
+    setError(null);
+    setDiscovering(true);
+    try {
+      const res = await discoverConnector(token, baseUrl, authType, authConfig) as {
+        spec_found: boolean; spec_url?: string; groups: DiscoveredGroup[]; message?: string;
+      };
+      setSpecFound(res.spec_found);
+      setSpecUrl(res.spec_url ?? null);
+      setDiscoveredGroups(res.groups);
+      const sel: Record<string, { enabled: boolean; sensitivity: string }> = {};
+      res.groups.forEach((g) => { sel[g.category] = { enabled: true, sensitivity: "internal" }; });
+      setSelectedGroups(sel);
+      setStep("configure");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Discovery failed");
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  function addManualGroup() {
+    const cat = `custom_${Object.keys(selectedGroups).length + 1}`;
+    setDiscoveredGroups((p) => [...p, { name: "Custom Group", category: cat, endpoints: [], suggested_name_field: "id", suggested_content_fields: ["name"] }]);
+    setSelectedGroups((p) => ({ ...p, [cat]: { enabled: true, sensitivity: "internal" } }));
+  }
+
+  async function handleSave() {
+    if (!name.trim()) { setError("Give the connector a name."); return; }
+    setSaving(true);
+    setError(null);
+    try {
+      const groups = discoveredGroups
+        .filter((g) => selectedGroups[g.category]?.enabled)
+        .map((g) => ({
+          name: g.name,
+          category: g.category,
+          enabled: true,
+          sensitivity: selectedGroups[g.category]?.sensitivity ?? "internal",
+          endpoints: g.endpoints.map((path) => ({
+            path: typeof path === "string" ? path : (path as Record<string,string>).path,
+            name_field: g.suggested_name_field ?? "id",
+            content_fields: g.suggested_content_fields ?? [],
+          })),
+        }));
+      await createConnector(token, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, spec_url: specUrl ?? undefined, endpoint_groups: groups });
+      onCreated();
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to save");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+      <div className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4">
+          <h2 className="font-semibold text-gray-900">Add Connector</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">✕</button>
+        </div>
+
+        <div className="px-6 py-5 space-y-5 max-h-[70vh] overflow-y-auto">
+          {error && <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-700">{error}</div>}
+
+          {/* Step: URL + Name */}
+          <div>
+            <label className="block text-xs font-medium text-gray-500 mb-1">Connector name</label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Company ERP"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-gray-500 mb-1">Base URL</label>
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://erp.yourcompany.com/api/v1"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+            />
+          </div>
+
+          {/* Auth type */}
+          <div>
+            <label className="block text-xs font-medium text-gray-500 mb-1">Authentication</label>
+            <select
+              value={authType}
+              onChange={(e) => { setAuthType(e.target.value); setAuthConfig({}); }}
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+            >
+              <option value="api_key">API Key</option>
+              <option value="bearer">Bearer Token</option>
+              <option value="basic">Basic Auth</option>
+              <option value="oauth2">OAuth 2.0</option>
+            </select>
+          </div>
+
+          {/* Auth fields */}
+          {authType === "api_key" && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Header name</label>
+                <input
+                  value={authConfig.header ?? "X-API-Key"}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, header: e.target.value }))}
+                  placeholder="X-API-Key"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">API Key</label>
+                <input
+                  type="password"
+                  value={authConfig.key ?? ""}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, key: e.target.value }))}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          )}
+          {authType === "bearer" && (
+            <div>
+              <label className="block text-xs font-medium text-gray-500 mb-1">Token</label>
+              <input
+                type="password"
+                value={authConfig.token ?? ""}
+                onChange={(e) => setAuthConfig((p) => ({ ...p, token: e.target.value }))}
+                placeholder="••••••••"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+              />
+            </div>
+          )}
+          {authType === "basic" && (
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Username</label>
+                <input
+                  value={authConfig.username ?? ""}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, username: e.target.value }))}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Password</label>
+                <input
+                  type="password"
+                  value={authConfig.password ?? ""}
+                  onChange={(e) => setAuthConfig((p) => ({ ...p, password: e.target.value }))}
+                  placeholder="••••••••"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Discover button */}
+          {step !== "configure" && (
+            <button
+              onClick={handleDiscover}
+              disabled={discovering || !baseUrl}
+              className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+            >
+              {discovering ? <><Loader2 className="h-4 w-4 animate-spin" />Discovering endpoints…</> : "Discover endpoints"}
+            </button>
+          )}
+
+          {/* Configure groups */}
+          {step === "configure" && (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                  {specFound ? `Endpoint groups (discovered from spec)` : "Endpoint groups (add manually)"}
+                </p>
+                <button onClick={addManualGroup} className="text-xs text-blue-600 hover:underline">+ Add group</button>
+              </div>
+              {discoveredGroups.length === 0 && (
+                <p className="text-sm text-gray-400">No groups discovered. Add them manually.</p>
+              )}
+              <div className="space-y-2">
+                {discoveredGroups.map((g) => (
+                  <div key={g.category} className="rounded-lg border border-gray-200 px-4 py-3">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={selectedGroups[g.category]?.enabled ?? true}
+                        onChange={(e) => setSelectedGroups((p) => ({ ...p, [g.category]: { ...p[g.category], enabled: e.target.checked } }))}
+                        className="h-4 w-4 rounded"
+                      />
+                      <span className="font-medium text-sm text-gray-800 flex-1">{g.name}</span>
+                      <span className="text-xs text-gray-400">{g.endpoints.length} endpoints</span>
+                      <select
+                        value={selectedGroups[g.category]?.sensitivity ?? "internal"}
+                        onChange={(e) => setSelectedGroups((p) => ({ ...p, [g.category]: { ...p[g.category], sensitivity: e.target.value } }))}
+                        disabled={!selectedGroups[g.category]?.enabled}
+                        className="rounded border border-gray-200 px-2 py-1 text-xs outline-none focus:border-blue-500 disabled:opacity-50"
+                      >
+                        {SENSITIVITY_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-3 border-t border-gray-100 px-6 py-4">
+          <button onClick={onClose} className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+            Cancel
+          </button>
+          {step === "configure" && (
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
+            >
+              {saving ? <><Loader2 className="h-4 w-4 animate-spin" />Saving…</> : "Save & sync"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
