@@ -19,7 +19,7 @@ log = structlog.get_logger()
 
 def _record_to_text(record: dict, name_field: str, content_fields: list[str]) -> tuple[str, str]:
     """Convert a JSON record to (name, text_content) for indexing."""
-    name = str(record.get(name_field) or record.get("id") or record.get("name") or "record")
+    name = str(record.get(name_field) or record.get("id") or record.get("_id") or record.get("name") or "record")
 
     parts = []
     for field in content_fields:
@@ -63,38 +63,51 @@ async def _fetch_endpoint(
                 records.extend(data)
                 goto_next = False
             elif isinstance(data, dict):
-                # Try common list keys
+                # Try common list keys; fall back to first array value in response
+                batch = None
                 for key in ("data", "items", "results", "records", "value"):
                     if key in data and isinstance(data[key], list):
                         batch = data[key]
-                        records.extend(batch)
-
-                        # Cursor / next-link pagination
-                        next_url = data.get("next") or data.get("nextLink")
-                        if next_url:
-                            url = next_url
-                            params = {}
+                        break
+                if batch is None:
+                    for val in data.values():
+                        if isinstance(val, list) and val and isinstance(val[0], dict):
+                            batch = val
                             break
 
-                        # Page-based pagination (M3 style: {page, limit, total})
-                        if "page" in data and "total" in data:
-                            page_num = int(data.get("page", 1))
-                            limit = int(data.get("limit", len(batch)))
-                            total = int(data.get("total", 0))
-                            if len(records) < total and len(batch) >= limit:
-                                params = {"page": page_num + 1, "limit": limit}
-                            else:
-                                goto_next = False
-                            break
+                if batch is not None:
+                    records.extend(batch)
 
-                        # Offset-based pagination
-                        limit = int(data.get("limit", len(batch)))
+                    # Cursor / next-link pagination
+                    next_url = data.get("next") or data.get("nextLink")
+                    if next_url:
+                        url = next_url
+                        params = {}
+                        goto_next = True
+                    # Page-based: {page, totalPages} or {page, total, limit}
+                    elif "page" in data and ("totalPages" in data or "total" in data):
+                        page_num = int(data.get("page", 1))
+                        total_pages = int(data.get("totalPages", 1))
+                        limit = int(data.get("limit", len(batch)) or len(batch) or 50)
+                        total_records = int(data.get("total", 0))
+                        has_more = (page_num < total_pages) or (total_records > 0 and len(records) < total_records)
+                        if has_more and len(batch) > 0:
+                            params = {"page": page_num + 1, "limit": limit}
+                            goto_next = True
+                        else:
+                            goto_next = False
+                    # Offset-based pagination — only if response explicitly has a "limit" field
+                    elif "limit" in data:
+                        limit = int(data["limit"])
                         if len(batch) < limit:
                             goto_next = False
                         else:
                             offset = int(data.get("offset", 0)) + len(batch)
                             params = {"offset": offset, "limit": limit}
-                        break
+                            goto_next = True
+                    else:
+                        # No pagination metadata — full response returned at once
+                        goto_next = False
                 else:
                     records.append(data)
                     goto_next = False
@@ -152,7 +165,7 @@ async def run_sync(connector_id: str, db: AsyncSession) -> ConnectorSyncLog:
 
                     for record in records:
                         name, content = _record_to_text(record, name_field, content_fields)
-                        external_id = str(record.get("id") or record.get("uuid") or uuid.uuid4())
+                        external_id = str(record.get("id") or record.get("_id") or record.get("uuid") or uuid.uuid4())
 
                         # Check if document already exists for this record
                         existing = await db.execute(

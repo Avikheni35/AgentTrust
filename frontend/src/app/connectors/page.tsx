@@ -234,7 +234,8 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [authType, setAuthType] = useState("api_key");
-  const [authConfig, setAuthConfig] = useState<Record<string, unknown>>({});
+  const [authConfigRaw, setAuthConfigRaw] = useState("{}");
+  const [authConfigError, setAuthConfigError] = useState(false);
   const [groups, setGroups] = useState<{ id?: string; name: string; category: string; enabled: boolean; sensitivity: string; paths: string }[]>([]);
 
   useEffect(() => {
@@ -242,7 +243,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
       setName(c.name);
       setBaseUrl(c.base_url);
       setAuthType(c.auth_type);
-      setAuthConfig((c as unknown as Record<string, unknown>).auth_config as Record<string, unknown> ?? {});
+      setAuthConfigRaw(JSON.stringify((c as unknown as Record<string, unknown>).auth_config ?? {}, null, 2));
       setGroups((c.endpoint_groups ?? []).map((g) => ({
         id: g.id,
         name: g.name,
@@ -267,6 +268,10 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
     setSaving(true);
     setError(null);
     try {
+      let parsedConfig: Record<string, unknown> = {};
+      try { parsedConfig = JSON.parse(authConfigRaw); }
+      catch { setError("Auth config is not valid JSON."); setSaving(false); return; }
+
       const endpoint_groups = groups.map((g) => ({
         name: g.name,
         category: g.category,
@@ -278,7 +283,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
           content_fields: ["name", "description", "amount", "status"],
         })),
       }));
-      await updateConnector(token, connectorId, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, endpoint_groups });
+      await updateConnector(token, connectorId, { name, base_url: baseUrl, auth_type: authType, auth_config: parsedConfig, endpoint_groups });
       onSaved();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -325,17 +330,27 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
               </div>
 
-              {/* Auth config — editable as JSON */}
+              {/* Auth config — editable as raw JSON string */}
               <div>
-                <label className="block text-xs font-medium text-gray-500 mb-1">Auth config (JSON)</label>
+                <label className="block text-xs font-medium text-gray-500 mb-1">
+                  Auth config (JSON)
+                  {authConfigError && <span className="ml-2 text-red-500">— invalid JSON</span>}
+                </label>
                 <textarea
-                  rows={4}
-                  value={JSON.stringify(authConfig, null, 2)}
-                  onChange={(e) => { try { setAuthConfig(JSON.parse(e.target.value)); } catch { /* ignore invalid JSON while typing */ } }}
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-xs font-mono outline-none focus:border-blue-500 resize-none"
+                  rows={5}
+                  value={authConfigRaw}
+                  onChange={(e) => {
+                    setAuthConfigRaw(e.target.value);
+                    try { JSON.parse(e.target.value); setAuthConfigError(false); }
+                    catch { setAuthConfigError(true); }
+                  }}
+                  spellCheck={false}
+                  className={clsx(
+                    "w-full rounded-lg border px-3 py-2 text-xs font-mono outline-none resize-none",
+                    authConfigError ? "border-red-300 focus:border-red-500" : "border-gray-300 focus:border-blue-500"
+                  )}
                 />
-                <p className="text-xs text-gray-400 mt-0.5">For JWT Login: {'{'}
-                  "username","password","login_path","token_field","login_extra": {'{'}...{'}'}{'}'}</p>
+                <p className="text-xs text-gray-400 mt-0.5">JWT Login example: {"{"}"username":"…","password":"…","login_extra":{"{"}"tenantCode":"demo"{"}"}{"}"}</p>
               </div>
 
               {/* Groups */}
