@@ -165,6 +165,39 @@ export async function deleteConnector(token: string, id: string) {
   await request(`/connectors/${id}`, token, { method: "DELETE" });
 }
 
+// ── Policies ──────────────────────────────────────────────────────────────────
+
+export async function listPolicies(token: string): Promise<import("./types").Policy[]> {
+  return request("/policies", token);
+}
+
+export async function createPolicy(token: string, body: {
+  name: string;
+  description?: string;
+  rules: { action: string; conditions: { source: string; field: string; operator: string; value: unknown }[] };
+  decision: string;
+  approver_role?: string;
+  priority: number;
+}): Promise<import("./types").Policy> {
+  return request("/policies", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updatePolicy(token: string, id: string, body: {
+  name?: string;
+  description?: string;
+  rules?: { action: string; conditions: { source: string; field: string; operator: string; value: unknown }[] };
+  decision?: string;
+  approver_role?: string | null;
+  priority?: number;
+  is_active?: boolean;
+}): Promise<import("./types").Policy> {
+  return request(`/policies/${id}`, token, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export async function deletePolicy(token: string, id: string): Promise<void> {
+  await request(`/policies/${id}`, token, { method: "DELETE" });
+}
+
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
 export async function listAuditEvents(

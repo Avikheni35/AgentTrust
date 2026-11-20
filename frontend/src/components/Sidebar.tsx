@@ -8,6 +8,7 @@ import {
   LogOut,
   MessageSquare,
   ShieldCheck,
+  ShieldAlert,
   Unplug,
 } from "lucide-react";
 import Link from "next/link";
@@ -19,21 +20,25 @@ const nav = [
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
   { href: "/connectors", label: "Connectors",  icon: Unplug },
+  { href: "/policies",   label: "Policies",    icon: ShieldAlert },
   { href: "/audit",      label: "Audit Log",   icon: LayoutDashboard },
 ];
 
 const UPLOAD_ROLES = new Set(["admin", "it_admin", "hr_manager", "finance_controller", "procurement_manager"]);
 const CONNECTOR_ROLES = new Set(["admin", "it_admin"]);
+const POLICY_ROLES = new Set(["admin"]);
 
 export function Sidebar() {
   const pathname = usePathname();
   const { userEmail, roles, logout } = useAuth();
   const canUpload = roles.some((r) => UPLOAD_ROLES.has(r));
   const canConnectors = roles.some((r) => CONNECTOR_ROLES.has(r));
+  const canPolicies = roles.some((r) => POLICY_ROLES.has(r));
 
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
     if (href === "/connectors") return canConnectors;
+    if (href === "/policies") return canPolicies;
     return true;
   });
 

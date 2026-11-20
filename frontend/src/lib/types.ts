@@ -82,6 +82,7 @@ export interface Connector {
   name: string;
   base_url: string;
   auth_type: string;
+  auth_config?: Record<string, unknown>;
   status: string;
   sync_schedule: string;
   last_synced_at: string | null;
@@ -89,6 +90,32 @@ export interface Connector {
   group_count?: number;
   total_records?: number;
   endpoint_groups?: ConnectorEndpointGroup[];
+}
+
+export interface PolicyCondition {
+  source: "action_data" | "user";
+  field: string;
+  operator: string;
+  value: string | number | string[];
+}
+
+export interface PolicyRules {
+  action: string;
+  conditions: PolicyCondition[];
+}
+
+export interface Policy {
+  id: string;
+  name: string;
+  description: string | null;
+  rules: PolicyRules;
+  decision: "allow" | "deny" | "require_approval";
+  approver_role: string | null;
+  priority: number;
+  is_active: boolean;
+  version: number;
+  created_by: string | null;
+  created_at: string;
 }
 
 export interface ConnectorSyncLog {
