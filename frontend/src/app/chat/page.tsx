@@ -78,7 +78,7 @@ function ChatPage() {
 
   function saveDismissed(ids: Set<string>, email?: string) {
     try {
-      localStorage.setItem(dismissedKey(email), JSON.stringify([...ids]));
+      localStorage.setItem(dismissedKey(email), JSON.stringify(Array.from(ids)));
     } catch {}
   }
 

@@ -198,6 +198,48 @@ export async function deletePolicy(token: string, id: string): Promise<void> {
   await request(`/policies/${id}`, token, { method: "DELETE" });
 }
 
+// ── Policy Bundle (Access Control) ───────────────────────────────────────────
+
+export interface PolicyBundle {
+  version: number;
+  role_access: Record<string, string>;
+  approval_roles: Record<string, string>;
+  rules: { role: string; tool: string; sensitivity: string; decision: string }[];
+  default_decision: string;
+}
+
+export async function getPolicyBundle(token: string): Promise<PolicyBundle> {
+  return request("/policy-bundle", token);
+}
+
+export async function getRoleMatrix(token: string): Promise<{
+  role_access: Record<string, string>;
+  approval_roles: Record<string, string>;
+  sensitivity_levels: string[];
+}> {
+  return request("/policy-bundle/roles", token);
+}
+
+export async function setRoleAccess(token: string, role: string, max_sensitivity: string): Promise<PolicyBundle> {
+  return request("/policy-bundle/role-access", token, {
+    method: "POST",
+    body: JSON.stringify({ role, max_sensitivity }),
+  });
+}
+
+export async function updatePolicyBundle(token: string, body: {
+  role_access?: Record<string, string>;
+  rules?: { role: string; tool: string; sensitivity: string; decision: string }[];
+  approval_roles?: Record<string, string>;
+  default_decision?: string;
+}): Promise<PolicyBundle> {
+  return request("/policy-bundle", token, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export async function getBridgeStatus(token: string) {
+  return request<{ registered: boolean; total_tools: number; enabled_tools: number; api_title: string }>("/bridges", token);
+}
+
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
 export async function listAuditEvents(

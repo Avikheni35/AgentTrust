@@ -9,6 +9,7 @@ import {
   MessageSquare,
   ShieldCheck,
   ShieldAlert,
+  ShieldOff,
   Unplug,
 } from "lucide-react";
 import Link from "next/link";
@@ -20,8 +21,9 @@ const nav = [
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
   { href: "/connectors", label: "Connectors",  icon: Unplug },
-  { href: "/policies",   label: "Policies",    icon: ShieldAlert },
-  { href: "/audit",      label: "Audit Log",   icon: LayoutDashboard },
+  { href: "/policies",        label: "Policies",       icon: ShieldAlert },
+  { href: "/access-control", label: "Access Control", icon: ShieldOff },
+  { href: "/audit",           label: "Audit Log",      icon: LayoutDashboard },
 ];
 
 const UPLOAD_ROLES = new Set(["admin", "it_admin", "hr_manager", "finance_controller", "procurement_manager"]);
@@ -39,6 +41,7 @@ export function Sidebar() {
     if (href === "/documents") return canUpload;
     if (href === "/connectors") return canConnectors;
     if (href === "/policies") return canPolicies;
+    if (href === "/access-control") return canPolicies;
     return true;
   });
 
