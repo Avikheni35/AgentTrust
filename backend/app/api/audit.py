@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.audit import service as audit_service
 from app.audit.service import get_receipt, verify_chain
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
@@ -45,6 +47,34 @@ async def get_run_receipt(
     db: AsyncSession = Depends(get_db),
 ):
     return await get_receipt(db, run_id=run_id, tenant_id=user.tenant_id)
+
+
+class BatchAuditEvent(BaseModel):
+    event_type: str
+    payload: dict = {}
+    timestamp: str = ""
+
+
+class BatchAuditRequest(BaseModel):
+    events: list[BatchAuditEvent]
+
+
+@router.post("/batch")
+async def receive_batch(
+    body: BatchAuditRequest,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Bridge ships audit events here asynchronously (non-blocking path)."""
+    for event in body.events:
+        await audit_service.write_event(
+            db,
+            tenant_id=user.tenant_id,
+            event_type=f"bridge.{event.event_type}",
+            user_id=user.user_id,
+            payload=event.payload,
+        )
+    return {"received": len(body.events)}
 
 
 @router.get("/verify")

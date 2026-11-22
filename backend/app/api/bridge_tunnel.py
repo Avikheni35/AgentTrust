@@ -1,0 +1,89 @@
+"""
+WebSocket tunnel server — bridge containers connect here on startup.
+Cloud routes external agent/MCP tool calls down to the bridge via this tunnel.
+Bridge initiates the connection (outbound only — no inbound firewall rules needed).
+"""
+import asyncio
+import json
+import uuid
+
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+
+from app.auth.dependencies import UserContext, get_current_user_ws
+
+router = APIRouter(prefix="/bridge-tunnel", tags=["Bridge Tunnel"])
+
+# Active tunnel connections: tenant_id → WebSocket
+_tunnels: dict[str, WebSocket] = {}
+
+# Pending call futures: call_id → Future
+_pending: dict[str, asyncio.Future] = {}
+
+
+def get_tunnel(tenant_id: str) -> WebSocket | None:
+    return _tunnels.get(tenant_id)
+
+
+def has_tunnel(tenant_id: str) -> bool:
+    return tenant_id in _tunnels
+
+
+async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30) -> dict:
+    """Send a tool call to the bridge via its tunnel. Returns the result."""
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return {"success": False, "error": "Bridge tunnel not connected for this tenant"}
+
+    call_id = str(uuid.uuid4())
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending[call_id] = future
+
+    try:
+        await ws.send_text(json.dumps({"id": call_id, "tool": tool, "params": params}))
+        result = await asyncio.wait_for(future, timeout=timeout)
+        return result
+    except asyncio.TimeoutError:
+        return {"success": False, "error": "Bridge did not respond in time"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+    finally:
+        _pending.pop(call_id, None)
+
+
+@router.websocket("")
+async def tunnel_ws(ws: WebSocket, token: str = ""):
+    """
+    Bridge connects here with its AT_TOKEN.
+    Stays connected — receives tool call requests, sends results back.
+    """
+    await ws.accept()
+
+    # Authenticate the bridge
+    try:
+        from app.auth.dependencies import _validate_token
+        user = await _validate_token(token)
+        tenant_id = user.tenant_id
+    except Exception:
+        await ws.close(code=4001, reason="Unauthorized")
+        return
+
+    _tunnels[tenant_id] = ws
+    print(f"[tunnel] Bridge connected for tenant {tenant_id}")
+
+    try:
+        async for raw in ws.iter_text():
+            try:
+                msg = json.loads(raw)
+                call_id = msg.get("id")
+                if call_id and call_id in _pending:
+                    result = msg.get("result") or {"error": msg.get("error")}
+                    if not _pending[call_id].done():
+                        _pending[call_id].set_result(result)
+            except Exception as e:
+                print(f"[tunnel] Message error: {e}")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        _tunnels.pop(tenant_id, None)
+        print(f"[tunnel] Bridge disconnected for tenant {tenant_id}")

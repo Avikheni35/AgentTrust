@@ -1,56 +1,124 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from .config import settings
 from .discovery import fetch_spec, spec_to_tools
 from .executor import execute_tool
-from . import tool_store
-
-_registered = False
-_spec_title = "Unknown API"
-_spec_version = ""
-_last_sync: str | None = None
+from . import integrations, tool_selector, local_rag, policy_cache, audit_sender, tunnel
 
 
-async def _discover_and_register() -> None:
-    global _registered, _spec_title, _spec_version, _last_sync
+# ── Startup ───────────────────────────────────────────────────────────────────
 
-    print(f"[bridge] Discovering OpenAPI spec at {settings.api_url}…")
-    spec = await fetch_spec()
-    if not spec:
-        print("[bridge] ⚠ No OpenAPI spec found — start the bridge UI and add tools manually")
-        return
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    integrations.load_initial()
+    policy_cache.load()
 
-    info = spec.get("info", {})
-    _spec_title = info.get("title", "API")
-    _spec_version = info.get("version", "")
+    audit_sender.configure(settings.at_url, settings.at_token)
 
-    tools = spec_to_tools(spec)
-    tool_store.set_tools(tools)
+    # Seed from legacy single-API env vars
+    if settings.api_url and not integrations.get_all():
+        await _add_integration_from_env()
 
-    from datetime import datetime, timezone
-    _last_sync = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    # Seed from INTEGRATIONS JSON env var
+    if settings.integrations_json:
+        await _add_integrations_from_json()
 
-    print(f"[bridge] ✓ Discovered {len(tools)} tools from {_spec_title}")
-
+    # Sync policy bundle from cloud
     if settings.at_token and settings.at_url:
-        await _register_with_agenttrust()
+        asyncio.create_task(_sync_policy_and_register())
+
+    # Establish tunnel to cloud (for external MCP agents)
+    tunnel.configure(settings.at_url, settings.at_token, _execute_tool_by_name)
+    asyncio.create_task(tunnel.run())
+
+    # Background audit flush
+    asyncio.create_task(audit_sender.background_flush_loop())
+
+    # Warm up embedding model
+    asyncio.create_task(_warm_up_tools())
+
+    yield
 
 
-async def _register_with_agenttrust() -> None:
-    global _registered
-    tools_payload = [t.to_dict() for t in tool_store.enabled_tools()]
+app = FastAPI(title="AgentTrust Bridge", lifespan=lifespan)
+
+
+# ── Init helpers ──────────────────────────────────────────────────────────────
+
+async def _add_integration_from_env():
+    from .integrations import AuthConfig, add
+    auth = AuthConfig(
+        type=settings.api_auth_type,
+        api_key=settings.api_key,
+        api_key_header=settings.api_key_header,
+        bearer_token=settings.api_bearer_token,
+        username=settings.api_username,
+        password=settings.api_password,
+    )
+    intg = add(name="Default API", url=settings.api_url, auth=auth)
+    await _discover_integration(intg.id)
+
+
+async def _add_integrations_from_json():
+    from .integrations import AuthConfig, add, get_all
+    try:
+        items = json.loads(settings.integrations_json)
+        existing_urls = {i.url for i in get_all()}
+        for item in items:
+            if item.get("url") in existing_urls:
+                continue
+            auth = AuthConfig(
+                type=item.get("auth_type", "api_key"),
+                api_key=item.get("api_key", ""),
+                api_key_header=item.get("api_key_header", "X-API-Key"),
+                bearer_token=item.get("bearer_token", ""),
+                username=item.get("username", ""),
+                password=item.get("password", ""),
+            )
+            intg = add(name=item.get("name", item["url"]), url=item["url"], auth=auth)
+            await _discover_integration(intg.id)
+    except Exception as e:
+        print(f"[bridge] Failed to parse INTEGRATIONS: {e}")
+
+
+async def _discover_integration(integration_id: str):
+    from .integrations import get, update_tools
+    from datetime import datetime, timezone
+    intg = get(integration_id)
+    if not intg:
+        return
+    spec = await fetch_spec(intg.url)
+    if not spec:
+        print(f"[bridge] No OpenAPI spec found for {intg.url}")
+        return
+    tools = spec_to_tools(spec, prefix=intg.id)
+    update_tools(integration_id, tools, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    print(f"[bridge] ✓ {intg.name}: {len(tools)} tools discovered")
+    tool_selector.invalidate_all()
+
+
+async def _sync_policy_and_register():
+    synced = await policy_cache.sync_from_cloud(settings.at_url, settings.at_token)
+    if synced:
+        print("[bridge] ✓ Policy bundle synced from cloud")
+    await _register_with_agenttrust()
+
+
+async def _register_with_agenttrust():
+    enabled = integrations.all_enabled_tools()
+    tools_payload = [t.to_dict() for _, t in enabled]
     payload = {
-        "api_url": settings.api_url,
-        "api_title": _spec_title,
+        "api_url": settings.api_url or (integrations.get_all()[0].url if integrations.get_all() else ""),
+        "api_title": "Multi-integration Bridge",
         "bridge_url": settings.bridge_callback_url,
         "tools": tools_payload,
     }
@@ -62,22 +130,25 @@ async def _register_with_agenttrust() -> None:
                 headers={"Authorization": f"Bearer {settings.at_token}"},
             )
             if resp.status_code in (200, 201):
-                _registered = True
-                print(f"[bridge] ✓ Registered with AgentTrust ({len(tools_payload)} tools)")
-            else:
-                print(f"[bridge] ✗ Registration failed: HTTP {resp.status_code}")
-    except Exception as exc:
-        print(f"[bridge] ✗ Could not reach AgentTrust: {exc}")
+                print(f"[bridge] ✓ Registered {len(tools_payload)} tools with AgentTrust")
+    except Exception as e:
+        print(f"[bridge] Registration failed: {e}")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    tool_store.load_initial()
-    asyncio.create_task(_discover_and_register())
-    yield
+async def _warm_up_tools():
+    enabled = integrations.all_enabled_tools()
+    if enabled:
+        tool_dicts = [t.to_dict() for _, t in enabled]
+        tool_selector.warm_up(tool_dicts)
+        print(f"[bridge] ✓ Tool embeddings warmed up ({len(tool_dicts)} tools)")
 
 
-app = FastAPI(title="AgentTrust Bridge", lifespan=lifespan)
+async def _execute_tool_by_name(tool_name: str, params: dict) -> dict:
+    """Used by the tunnel to execute calls from external agents."""
+    for iid, t in integrations.all_enabled_tools():
+        if t.name == tool_name:
+            return await execute_tool(t, params)
+    return {"success": False, "error": f"Tool '{tool_name}' not found or disabled"}
 
 
 # ── UI ────────────────────────────────────────────────────────────────────────
@@ -92,38 +163,87 @@ async def ui():
 
 @app.get("/status")
 async def status():
-    tools = tool_store.get_all()
+    all_intg = integrations.get_all()
+    enabled_tools = integrations.all_enabled_tools()
     return {
-        "api_url": settings.api_url,
-        "api_title": _spec_title,
-        "api_version": _spec_version,
-        "registered_with_agenttrust": _registered,
+        "integrations": len(all_intg),
+        "total_tools": sum(len(i.tools) for i in all_intg),
+        "enabled_tools": len(enabled_tools),
+        "tunnel_connected": tunnel.is_connected(),
+        "policy_bundle_version": policy_cache.bundle_version(),
+        "policy_loaded": policy_cache.is_loaded(),
+        "rag_docs": local_rag.count(),
         "agenttrust_url": settings.at_url,
-        "last_sync": _last_sync,
-        "total_tools": len(tools),
-        "enabled_tools": sum(1 for t in tools if t.enabled),
+        "llm_backend": settings.llm_backend,
     }
+
+
+# ── Integrations ──────────────────────────────────────────────────────────────
+
+class AddIntegrationRequest(BaseModel):
+    name: str
+    url: str
+    auth_type: str = "api_key"
+    api_key: str = ""
+    api_key_header: str = "X-API-Key"
+    bearer_token: str = ""
+    username: str = ""
+    password: str = ""
+    spec_url: str = ""
+
+
+@app.get("/integrations")
+async def list_integrations():
+    return {"integrations": [i.to_dict() for i in integrations.get_all()]}
+
+
+@app.post("/integrations")
+async def add_integration(body: AddIntegrationRequest):
+    from .integrations import AuthConfig, add
+    auth = AuthConfig(
+        type=body.auth_type,
+        api_key=body.api_key,
+        api_key_header=body.api_key_header,
+        bearer_token=body.bearer_token,
+        username=body.username,
+        password=body.password,
+    )
+    intg = add(name=body.name, url=body.url, auth=auth, spec_url=body.spec_url)
+    asyncio.create_task(_discover_integration(intg.id))
+    return intg.to_dict()
+
+
+@app.delete("/integrations/{integration_id}")
+async def remove_integration(integration_id: str):
+    integrations.remove(integration_id)
+    tool_selector.invalidate_all()
+    return {"removed": integration_id}
+
+
+@app.post("/integrations/{integration_id}/sync")
+async def sync_integration(integration_id: str):
+    asyncio.create_task(_discover_integration(integration_id))
+    asyncio.create_task(_register_with_agenttrust())
+    return {"message": "Sync started"}
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────────
 
 @app.get("/tools")
-async def list_tools():
-    tools = tool_store.get_all()
-    by_category: dict[str, list] = {}
-    for t in sorted(tools, key=lambda x: (x.category, x.name)):
-        by_category.setdefault(t.category, []).append(t.to_dict())
-    return {"tools": by_category, "total": len(tools)}
+async def list_all_tools():
+    result: dict[str, list] = {}
+    for intg in integrations.get_all():
+        result[intg.name] = [t.to_dict() for t in intg.tools]
+    return {"tools": result, "total": sum(len(v) for v in result.values())}
 
 
-@app.post("/tools/{name}/toggle")
-async def toggle_tool(name: str):
-    tool = tool_store.toggle(name)
+@app.post("/integrations/{integration_id}/tools/{tool_name}/toggle")
+async def toggle_tool(integration_id: str, tool_name: str):
+    tool = integrations.toggle_tool(integration_id, tool_name)
     if not tool:
-        raise HTTPException(404, f"Tool '{name}' not found")
-    # Re-register with updated tool list
-    if settings.at_token:
-        asyncio.create_task(_register_with_agenttrust())
+        raise HTTPException(404, f"Tool '{tool_name}' not found")
+    tool_selector.invalidate(tool_name)
+    asyncio.create_task(_register_with_agenttrust())
     return tool.to_dict()
 
 
@@ -131,60 +251,111 @@ class SensitivityUpdate(BaseModel):
     sensitivity: str
 
 
-@app.post("/tools/{name}/sensitivity")
-async def set_sensitivity(name: str, body: SensitivityUpdate):
+@app.post("/integrations/{integration_id}/tools/{tool_name}/sensitivity")
+async def set_sensitivity(integration_id: str, tool_name: str, body: SensitivityUpdate):
     allowed = {"public", "internal", "confidential", "restricted"}
     if body.sensitivity not in allowed:
-        raise HTTPException(400, f"sensitivity must be one of: {allowed}")
-    tool = tool_store.set_sensitivity(name, body.sensitivity)
+        raise HTTPException(400, f"Must be one of: {allowed}")
+    tool = integrations.set_tool_sensitivity(integration_id, tool_name, body.sensitivity)
     if not tool:
-        raise HTTPException(404, f"Tool '{name}' not found")
+        raise HTTPException(404, "Tool not found")
     return tool.to_dict()
 
 
-# ── Sync ──────────────────────────────────────────────────────────────────────
+# ── Query (main endpoint — SDK points here) ───────────────────────────────────
 
-@app.post("/sync")
-async def sync():
-    asyncio.create_task(_discover_and_register())
-    return {"message": "Sync started"}
-
-
-# ── Test ──────────────────────────────────────────────────────────────────────
-
-class TestRequest(BaseModel):
-    params: dict[str, Any] = {}
+class QueryRequest(BaseModel):
+    question: str
+    user_id: str = "anonymous"
+    user_role: str = "guest"
+    tenant_id: str = "default"
+    approved_tool: str | None = None
+    max_sources: int = 5
 
 
-@app.post("/tools/{name}/test")
-async def test_tool(name: str, body: TestRequest):
-    tool = tool_store.get(name)
-    if not tool:
-        raise HTTPException(404, f"Tool '{name}' not found")
-    result = await execute_tool(tool, body.params)
+@app.post("/query")
+async def query(body: QueryRequest):
+    from . import query_handler
+    result = await query_handler.handle(
+        question=body.question,
+        user_id=body.user_id,
+        user_role=body.user_role,
+        tenant_id=body.tenant_id,
+        approved_tool=body.approved_tool,
+    )
     return result
 
 
-# ── Execute (called by AgentTrust) ────────────────────────────────────────────
+# ── MCP endpoint (for Claude Desktop, Cursor, etc.) ──────────────────────────
+
+@app.post("/mcp")
+async def mcp_jsonrpc(body: dict):
+    """
+    MCP protocol over HTTP POST (JSON-RPC 2.0).
+    Claude Desktop, Cursor, and any MCP-compatible agent can connect here.
+    """
+    method = body.get("method")
+    req_id = body.get("id")
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0", "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "agenttrust-bridge", "version": "1.0.0"},
+            },
+        }
+
+    if method == "tools/list":
+        enabled = integrations.all_enabled_tools()
+        tools = []
+        for _, t in enabled:
+            props = {}
+            required = []
+            for p in t.params:
+                props[p.name] = {"type": p.type or "string",
+                                 "description": p.description or p.name}
+                if p.required:
+                    required.append(p.name)
+            tools.append({
+                "name": t.name,
+                "description": t.description or "",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": props,
+                    "required": required,
+                },
+            })
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
+
+    if method == "tools/call":
+        params = body.get("params", {})
+        tool_name = params.get("name")
+        arguments = params.get("arguments", {})
+
+        result = await _execute_tool_by_name(tool_name, arguments)
+        content = json.dumps(result.get("data") or {"error": result.get("error")}, default=str)
+
+        return {
+            "jsonrpc": "2.0", "id": req_id,
+            "result": {
+                "content": [{"type": "text", "text": content}],
+                "isError": not result.get("success", True),
+            },
+        }
+
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}}
+
+
+# ── Execute (called by AgentTrust cloud via tunnel fallback) ──────────────────
 
 class ExecuteRequest(BaseModel):
     tool: str
     params: dict[str, Any] = {}
-    request_id: str = ""
 
 
 @app.post("/execute")
 async def execute(body: ExecuteRequest):
-    tool = tool_store.get(body.tool)
-    if not tool:
-        raise HTTPException(404, f"Tool '{body.tool}' not found")
-    if not tool.enabled:
-        raise HTTPException(403, f"Tool '{body.tool}' is disabled")
-
-    result = await execute_tool(tool, body.params)
-    return {
-        "request_id": body.request_id,
-        "tool": body.tool,
-        "sensitivity": tool.sensitivity,
-        **result,
-    }
+    result = await _execute_tool_by_name(body.tool, body.params)
+    return result

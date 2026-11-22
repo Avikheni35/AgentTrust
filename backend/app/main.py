@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
-from app.api import agents, approvals, audit, bridge, connectors, documents, policies, query
+from app.api import agents, approvals, audit, bridge, bridge_tunnel, connectors, documents, mcp_gateway, policies, policy_bundle, query
 from app.db.database import AsyncSessionLocal, init_db
 from app.db.models import Tenant
 
@@ -48,6 +48,9 @@ app.add_middleware(
 
 app.include_router(query.router, prefix="/v1")
 app.include_router(bridge.router, prefix="/v1")
+app.include_router(bridge_tunnel.router, prefix="/v1")
+app.include_router(mcp_gateway.router, prefix="/v1")
+app.include_router(policy_bundle.router, prefix="/v1")
 app.include_router(agents.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
 app.include_router(approvals.router, prefix="/v1")

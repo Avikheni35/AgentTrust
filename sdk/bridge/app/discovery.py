@@ -102,8 +102,10 @@ def _extract_params(detail: dict) -> list[ToolParam]:
     return params
 
 
-async def fetch_spec() -> dict | None:
-    base = settings.api_url.rstrip("/")
+async def fetch_spec(base_url: str | None = None) -> dict | None:
+    base = (base_url or settings.api_url).rstrip("/")
+    if not base:
+        return None
     headers = _make_auth_headers()
     async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
         for path in _SPEC_PATHS:
@@ -118,7 +120,7 @@ async def fetch_spec() -> dict | None:
     return None
 
 
-def spec_to_tools(spec: dict) -> list[Tool]:
+def spec_to_tools(spec: dict, prefix: str = "") -> list[Tool]:
     tools: list[Tool] = []
     paths: dict[str, Any] = spec.get("paths", {})
 

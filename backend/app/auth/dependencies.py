@@ -67,3 +67,29 @@ def require_role(*required_roles: str):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
         return user
     return check
+
+
+async def _validate_token(token: str) -> UserContext:
+    """Validate a raw JWT token string — used by WebSocket and MCP endpoints."""
+    try:
+        public_key = await _get_keycloak_public_key()
+        pem = f"-----BEGIN PUBLIC KEY-----\n{public_key}\n-----END PUBLIC KEY-----"
+        payload = jwt.decode(token, pem, algorithms=["RS256"], options={"verify_aud": False})
+    except JWTError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {exc}")
+
+    tenant_id = payload.get("tenant_id") or "default"
+    roles = payload.get("realm_access", {}).get("roles", [])
+    return UserContext(
+        user_id=payload["sub"],
+        tenant_id=tenant_id,
+        email=payload.get("email", ""),
+        roles=roles,
+        department=payload.get("department"),
+        region=payload.get("region"),
+    )
+
+
+async def get_current_user_ws(token: str) -> UserContext:
+    """WebSocket dependency — token passed as query param."""
+    return await _validate_token(token)

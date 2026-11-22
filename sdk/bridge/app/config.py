@@ -2,13 +2,13 @@ import os
 
 
 class Settings:
-    # AgentTrust connection
+    # AgentTrust cloud connection
     at_url: str = os.getenv("AT_URL", "http://localhost:8000")
     at_token: str = os.getenv("AT_TOKEN", "")
 
-    # Client's target API
+    # Legacy single-API support (backwards compatible)
     api_url: str = os.getenv("API_URL", "")
-    api_auth_type: str = os.getenv("API_AUTH_TYPE", "api_key")  # api_key | bearer | basic | jwt_login
+    api_auth_type: str = os.getenv("API_AUTH_TYPE", "api_key")
     api_key: str = os.getenv("API_KEY", "")
     api_key_header: str = os.getenv("API_KEY_HEADER", "X-API-Key")
     api_bearer_token: str = os.getenv("API_BEARER_TOKEN", "")
@@ -17,11 +17,23 @@ class Settings:
     api_login_path: str = os.getenv("API_LOGIN_PATH", "/api/auth/login")
     api_token_field: str = os.getenv("API_TOKEN_FIELD", "accessToken")
 
-    # Bridge settings
+    # Multi-integration: JSON array of integration configs
+    # [{"name":"ERP","url":"http://erp:8080","auth_type":"api_key","api_key":"xxx"}, ...]
+    integrations_json: str = os.getenv("INTEGRATIONS", "")
+
+    # LLM backend for answer generation
+    llm_backend: str = os.getenv("LLM_BACKEND", "cloud")   # cloud | local | none
+    llm_model: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
+    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
+
+    # Local LLM via Ollama (used when llm_backend=local)
+    ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.2")
+
+    # Bridge
     bridge_port: int = int(os.getenv("BRIDGE_PORT", "3010"))
-    tool_state_file: str = os.getenv("TOOL_STATE_FILE", "/data/tools.json")
-    # URL AgentTrust uses to call back into this bridge (must be reachable from AgentTrust)
     bridge_callback_url: str = os.getenv("BRIDGE_CALLBACK_URL", "http://host.docker.internal:3010")
+    tool_state_file: str = os.getenv("TOOL_STATE_FILE", "/data/tools.json")
 
 
 settings = Settings()
