@@ -4,7 +4,12 @@ export async function queryApi(
   token: string,
   apiUrl: string,
   question: string,
-  options: { approvedTaskId?: string } = {}
+  options: {
+    approvedTaskId?: string;
+    sourceSystems?: string[];
+    departments?: string[];
+    maxSources?: number;
+  } = {}
 ): Promise<QueryResponse> {
   const base = apiUrl.replace(/\/$/, "");
   const res = await fetch(`${base}/api/query`, {
@@ -16,6 +21,9 @@ export async function queryApi(
     body: JSON.stringify({
       question,
       approved_task_id: options.approvedTaskId ?? null,
+      source_systems: options.sourceSystems ?? null,
+      departments: options.departments ?? null,
+      max_sources: options.maxSources ?? 8,
     }),
   });
   if (!res.ok) {

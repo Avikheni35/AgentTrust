@@ -202,8 +202,14 @@ async def query(
             api_key=settings.openai_api_key,
             temperature=0,
         )
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         prompt = (
-            "Answer using ONLY the provided sources. Cite each with [1], [2], etc.\n\n"
+            f"Today's date is {today}. Use this to interpret relative time references "
+            f"like 'last month', 'this week', 'yesterday', etc.\n"
+            "Answer using ONLY the provided sources. Cite each with [1], [2], etc. "
+            "If the sources do not contain data for the requested time period, say so explicitly.\n"
+            "If monetary amounts appear to be in cents (unusually large integers), convert them to "
+            "euros or the appropriate currency by dividing by 100 and present them naturally (e.g. €16,400.00).\n\n"
             f"Sources:\n{context}\n\nQuestion: {body.question}\n\nAnswer:"
         )
         response = await llm.ainvoke(prompt)

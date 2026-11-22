@@ -40,6 +40,14 @@ export interface AgentTrustChatProps {
   className?: string;
   /** Additional inline styles on root element */
   style?: React.CSSProperties;
+  /** Restrict queries to specific connector source systems, e.g. ["erp_sales", "crm"] */
+  sourceSystems?: string[];
+  /** Restrict queries to specific departments, e.g. ["finance", "sales"] */
+  departments?: string[];
+  /** Max number of RAG chunks to retrieve per query (default: 8) */
+  maxSources?: number;
+  /** Custom example questions shown on the empty state */
+  exampleQuestions?: string[];
 }
 
 const uid = () =>
@@ -57,6 +65,10 @@ export function AgentTrustChat({
   height = "600px",
   className = "",
   style,
+  sourceSystems,
+  departments,
+  maxSources,
+  exampleQuestions,
 }: AgentTrustChatProps) {
   useEffect(() => { injectStyles(); }, []);
 
@@ -73,6 +85,9 @@ export function AgentTrustChat({
   const keycloakUrlRef = useRef(keycloakUrl);
   const realmRef = useRef(realm);
   const clientIdRef = useRef(clientId);
+  const sourceSystemsRef = useRef(sourceSystems);
+  const departmentsRef = useRef(departments);
+  const maxSourcesRef = useRef(maxSources);
 
   useEffect(() => {
     if (initDone.current) return;
@@ -141,7 +156,12 @@ export function AgentTrustChat({
       ]);
       setLoading(true);
       try {
-        const res = await queryApi(token, apiUrlRef.current, question, { approvedTaskId });
+        const res = await queryApi(token, apiUrlRef.current, question, {
+          approvedTaskId,
+          sourceSystems: sourceSystemsRef.current,
+          departments: departmentsRef.current,
+          maxSources: maxSourcesRef.current,
+        });
         setMessages((prev) => [
           ...prev,
           {
@@ -292,7 +312,7 @@ export function AgentTrustChat({
           className="at-scroll"
           style={{ flex: 1, overflowY: "auto", padding: "16px 20px", display: "flex", flexDirection: "column", gap: 12 }}
         >
-          {messages.length === 0 && <EmptyState onExampleClick={(q) => setInput(q)} />}
+          {messages.length === 0 && <EmptyState onExampleClick={(q) => setInput(q)} exampleQuestions={exampleQuestions} />}
           {messages.map((msg) => (
             <MessageBubble
               key={msg.id}
@@ -363,8 +383,8 @@ export function AgentTrustChat({
 
 // ── Sub-components ─────────────────────────────────────────────────────────
 
-function EmptyState({ onExampleClick }: { onExampleClick: (q: string) => void }) {
-  const examples = [
+function EmptyState({ onExampleClick, exampleQuestions }: { onExampleClick: (q: string) => void; exampleQuestions?: string[] }) {
+  const examples = exampleQuestions ?? [
     "What is the data protection policy?",
     "Can I install software on my work laptop?",
     "What are the remote work security rules?",
