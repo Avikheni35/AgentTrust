@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AgentTrust Bridge</title>
+<style>
+  :root {
+    --bg: #f8fafc; --surface: #fff; --border: #e2e8f0;
+    --text: #0f172a; --muted: #64748b; --primary: #2563eb;
+    --green: #16a34a; --amber: #d97706; --red: #dc2626;
+    --green-bg: #f0fdf4; --amber-bg: #fffbeb; --red-bg: #fef2f2;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+         background: var(--bg); color: var(--text); font-size: 14px; }
+
+  /* Layout */
+  header { background: #0f172a; color: #fff; padding: 0 24px;
+           display: flex; align-items: center; justify-content: space-between; height: 56px; }
+  header h1 { font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
+  .logo { width: 28px; height: 28px; background: var(--primary); border-radius: 6px;
+          display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
+  .main { max-width: 960px; margin: 0 auto; padding: 24px; }
+
+  /* Status bar */
+  .status-bar { background: var(--surface); border: 1px solid var(--border);
+                border-radius: var(--radius); padding: 16px 20px;
+                display: flex; gap: 32px; align-items: center; margin-bottom: 24px; flex-wrap: wrap; }
+  .stat { display: flex; flex-direction: column; gap: 2px; }
+  .stat-value { font-weight: 600; font-size: 15px; }
+  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .dot.green { background: var(--green); }
+  .dot.amber { background: var(--amber); animation: pulse 1.5s infinite; }
+  .dot.red { background: var(--red); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+  .btn { cursor: pointer; border: 1px solid var(--border); background: var(--surface);
+         border-radius: 6px; padding: 6px 14px; font-size: 13px; font-weight: 500;
+         color: var(--text); transition: background .15s; }
+  .btn:hover { background: var(--bg); }
+  .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .btn-primary:hover { background: #1d4ed8; }
+  .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+  /* Category section */
+  .category { margin-bottom: 20px; }
+  .category-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .category-name { font-weight: 600; font-size: 13px; text-transform: uppercase;
+                   letter-spacing: .06em; color: var(--muted); }
+  .category-count { background: var(--border); border-radius: 99px;
+                    padding: 1px 8px; font-size: 11px; color: var(--muted); }
+
+  /* Tool card */
+  .tool-card { background: var(--surface); border: 1px solid var(--border);
+               border-radius: var(--radius); padding: 14px 16px; margin-bottom: 8px;
+               transition: border-color .15s; }
+  .tool-card.disabled { opacity: .6; }
+  .tool-card.write-op { border-left: 3px solid var(--amber); }
+  .tool-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .tool-name { font-weight: 600; font-size: 14px; font-family: 'Courier New', monospace; }
+  .tool-desc { font-size: 13px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .tool-meta { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+  .badge { border-radius: 4px; padding: 2px 7px; font-size: 11px; font-weight: 500; }
+  .badge-write { background: var(--amber-bg); color: var(--amber); }
+  .badge-read { background: #eff6ff; color: var(--primary); }
+  .badge-method { background: #f1f5f9; color: var(--muted); font-family: monospace; }
+
+  /* Path reveal */
+  .tool-path { font-size: 11px; color: var(--muted); font-family: monospace;
+               background: var(--bg); border-radius: 4px; padding: 3px 8px; display: inline-block; margin-top: 6px; }
+  .tool-sees { font-size: 11px; margin-top: 4px; }
+  .tool-sees span { color: var(--muted); }
+  .tool-sees code { font-family: monospace; color: var(--primary); }
+
+  /* Toggle */
+  .toggle-wrap { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .toggle { position: relative; width: 40px; height: 22px; }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; background: #cbd5e1; border-radius: 22px;
+            cursor: pointer; transition: background .2s; }
+  .slider:before { content: ""; position: absolute; width: 16px; height: 16px;
+                   left: 3px; top: 3px; background: #fff; border-radius: 50%;
+                   transition: transform .2s; }
+  input:checked + .slider { background: var(--green); }
+  input:checked + .slider:before { transform: translateX(18px); }
+  .toggle-label { font-size: 12px; font-weight: 600; color: var(--muted); min-width: 28px; }
+
+  /* Sensitivity selector */
+  .sensitivity-select { font-size: 11px; border: 1px solid var(--border);
+                         border-radius: 4px; padding: 2px 6px; background: var(--surface);
+                         cursor: pointer; color: var(--text); }
+  .s-public { color: var(--green); }
+  .s-internal { color: var(--primary); }
+  .s-confidential { color: var(--amber); }
+  .s-restricted { color: var(--red); }
+
+  /* Test panel */
+  .test-panel { margin-top: 12px; padding: 12px; background: var(--bg);
+                border-radius: 6px; border: 1px solid var(--border); display: none; }
+  .test-panel.open { display: block; }
+  .param-row { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
+  .param-name { font-size: 12px; font-family: monospace; color: var(--muted); min-width: 120px; }
+  .param-input { flex: 1; border: 1px solid var(--border); border-radius: 4px;
+                  padding: 4px 8px; font-size: 12px; font-family: monospace; }
+  .test-result { margin-top: 10px; font-size: 12px; font-family: monospace;
+                  background: #0f172a; color: #e2e8f0; border-radius: 6px;
+                  padding: 10px; max-height: 200px; overflow-y: auto; white-space: pre-wrap; }
+  .test-result.error { background: var(--red-bg); color: var(--red); }
+
+  /* Empty state */
+  .empty { text-align: center; padding: 60px 20px; color: var(--muted); }
+  .empty h2 { font-size: 16px; margin-bottom: 8px; color: var(--text); }
+
+  /* Spinner */
+  .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border);
+          border-top-color: var(--primary); border-radius: 50%; animation: spin .7s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Alert */
+  .alert { border-radius: var(--radius); padding: 12px 16px; margin-bottom: 20px; font-size: 13px; }
+  .alert-amber { background: var(--amber-bg); border: 1px solid #fcd34d; color: #92400e; }
+  .alert-green { background: var(--green-bg); border: 1px solid #bbf7d0; color: #166534; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>
+    <div class="logo">AT</div>
+    AgentTrust Bridge
+    <span style="font-size:12px;font-weight:400;color:#94a3b8;" id="api-title"></span>
+  </h1>
+  <div style="display:flex;gap:10px;align-items:center;">
+    <span id="at-status" style="font-size:12px;color:#94a3b8;">Connecting…</span>
+    <button class="btn btn-sm" onclick="sync()" style="background:#1e293b;color:#94a3b8;border-color:#334155;">
+      ↻ Re-sync
+    </button>
+  </div>
+</header>
+
+<div class="main">
+  <div id="alert-box"></div>
+
+  <!-- Status bar -->
+  <div class="status-bar">
+    <div class="stat">
+      <div class="stat-value" id="stat-url" style="font-size:13px;font-family:monospace;">—</div>
+      <div class="stat-label">Target API</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value" id="stat-total">—</div>
+      <div class="stat-label">Tools Discovered</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value" id="stat-enabled" style="color:var(--green)">—</div>
+      <div class="stat-label">Enabled for AI</div>
+    </div>
+    <div class="stat">
+      <div class="stat-value" id="stat-sync" style="font-size:12px;color:var(--muted)">—</div>
+      <div class="stat-label">Last Sync</div>
+    </div>
+    <div class="stat" style="margin-left:auto;">
+      <div class="stat-value" id="stat-at">—</div>
+      <div class="stat-label">AgentTrust</div>
+    </div>
+  </div>
+
+  <!-- Tools -->
+  <div id="tools-container">
+    <div class="empty">
+      <div class="spin" style="width:24px;height:24px;margin:0 auto 12px;"></div>
+      <p>Discovering tools…</p>
+    </div>
+  </div>
+</div>
+
+<script>
+let allTools = {};
+
+async function loadStatus() {
+  const s = await fetch('/status').then(r => r.json()).catch(() => null);
+  if (!s) return;
+  document.getElementById('stat-url').textContent = s.api_url || '—';
+  document.getElementById('api-title').textContent = s.api_title ? `· ${s.api_title}` : '';
+  document.getElementById('stat-total').textContent = s.total_tools ?? '—';
+  document.getElementById('stat-enabled').textContent = s.enabled_tools ?? '—';
+  document.getElementById('stat-sync').textContent = s.last_sync || 'Not yet';
+
+  const atEl = document.getElementById('stat-at');
+  const hdrEl = document.getElementById('at-status');
+  if (s.registered_with_agenttrust) {
+    atEl.innerHTML = '<span class="dot green"></span>Connected';
+    atEl.style.color = 'var(--green)';
+    hdrEl.innerHTML = '<span class="dot green"></span>Connected to AgentTrust';
+    hdrEl.style.color = '#86efac';
+  } else {
+    atEl.innerHTML = '<span class="dot amber"></span>Not registered';
+    atEl.style.color = 'var(--amber)';
+    hdrEl.innerHTML = '<span class="dot amber"></span>Not connected to AgentTrust';
+    hdrEl.style.color = '#fcd34d';
+  }
+}
+
+async function loadTools() {
+  const data = await fetch('/tools').then(r => r.json()).catch(() => null);
+  if (!data) return;
+  allTools = {};
+  Object.values(data.tools).flat().forEach(t => { allTools[t.name] = t; });
+
+  const container = document.getElementById('tools-container');
+  if (!Object.keys(allTools).length) {
+    container.innerHTML = `<div class="empty">
+      <h2>No tools discovered</h2>
+      <p>Make sure your API is running and has an OpenAPI spec, then click Re-sync.</p>
+    </div>`;
+    return;
+  }
+
+  let html = '';
+  for (const [category, tools] of Object.entries(data.tools)) {
+    html += `<div class="category">
+      <div class="category-header">
+        <span class="category-name">${category}</span>
+        <span class="category-count">${tools.length}</span>
+      </div>`;
+    for (const tool of tools) {
+      html += renderTool(tool);
+    }
+    html += '</div>';
+  }
+  container.innerHTML = html;
+}
+
+function renderTool(t) {
+  const paramSig = t.params
+    .filter(p => p.location !== 'body')
+    .map(p => `${p.name}${p.required ? '' : '?'}`)
+    .join(', ');
+  const aiSees = `${t.name}(${paramSig})`;
+
+  const sensitivityClass = { public: 's-public', internal: 's-internal',
+    confidential: 's-confidential', restricted: 's-restricted' }[t.sensitivity] || '';
+
+  const paramInputs = t.params.map(p =>
+    `<div class="param-row">
+      <span class="param-name">${p.name} <span style="color:#94a3b8">(${p.type})</span></span>
+      <input class="param-input" id="param-${t.name}-${p.name}"
+             placeholder="${p.required ? 'required' : 'optional'}" />
+    </div>`
+  ).join('');
+
+  return `<div class="tool-card ${t.enabled ? '' : 'disabled'} ${t.is_write ? 'write-op' : ''}" id="card-${t.name}">
+    <div class="tool-top">
+      <div style="flex:1;min-width:0">
+        <div class="tool-name">${t.name}</div>
+        <div class="tool-desc">${t.description || '—'}</div>
+        ${t.is_write ? `<div class="alert alert-amber" style="margin-top:8px;padding:6px 10px;font-size:12px;">
+          ⚠ Write operation — disabled by default. Enable only if you intend AI to modify data.</div>` : ''}
+        <div class="tool-meta">
+          <span class="badge badge-method">${t.method}</span>
+          <span class="badge ${t.is_write ? 'badge-write' : 'badge-read'}">${t.is_write ? 'Write' : 'Read'}</span>
+          <select class="sensitivity-select ${sensitivityClass}" onchange="setSensitivity('${t.name}', this.value)">
+            <option value="public" ${t.sensitivity==='public'?'selected':''}>🌐 Public</option>
+            <option value="internal" ${t.sensitivity==='internal'?'selected':''}>🔵 Internal</option>
+            <option value="confidential" ${t.sensitivity==='confidential'?'selected':''}>🔶 Confidential</option>
+            <option value="restricted" ${t.sensitivity==='restricted'?'selected':''}>🔴 Restricted</option>
+          </select>
+          <button class="btn btn-sm" onclick="toggleTest('${t.name}')">▶ Test</button>
+        </div>
+        <div class="tool-sees">
+          <span>AI sees: </span><code>${aiSees}</code>
+          &nbsp;·&nbsp;
+          <span>Calls: </span><code>${t.method} ${t.path}</code>
+        </div>
+      </div>
+      <div class="toggle-wrap">
+        <label class="toggle">
+          <input type="checkbox" ${t.enabled ? 'checked' : ''}
+                 onchange="toggleTool('${t.name}', this)" />
+          <span class="slider"></span>
+        </label>
+        <span class="toggle-label" id="lbl-${t.name}">${t.enabled ? 'ON' : 'OFF'}</span>
+      </div>
+    </div>
+    <div class="test-panel" id="test-${t.name}">
+      ${paramInputs || '<p style="font-size:12px;color:var(--muted)">No parameters</p>'}
+      <div style="margin-top:8px;display:flex;gap:8px;">
+        <button class="btn btn-primary btn-sm" onclick="runTest('${t.name}')">Run test</button>
+        <span id="test-spin-${t.name}" style="display:none"><span class="spin"></span></span>
+      </div>
+      <div id="test-result-${t.name}"></div>
+    </div>
+  </div>`;
+}
+
+async function toggleTool(name, checkbox) {
+  const res = await fetch(`/tools/${name}/toggle`, { method: 'POST' });
+  const tool = await res.json();
+  const card = document.getElementById(`card-${name}`);
+  const lbl = document.getElementById(`lbl-${name}`);
+  if (tool.enabled) {
+    card.classList.remove('disabled');
+    lbl.textContent = 'ON';
+  } else {
+    card.classList.add('disabled');
+    lbl.textContent = 'OFF';
+    checkbox.checked = false;
+  }
+  loadStatus();
+}
+
+async function setSensitivity(name, value) {
+  await fetch(`/tools/${name}/sensitivity`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sensitivity: value }),
+  });
+}
+
+function toggleTest(name) {
+  const panel = document.getElementById(`test-${name}`);
+  panel.classList.toggle('open');
+}
+
+async function runTest(name) {
+  const tool = allTools[name];
+  const params = {};
+  (tool.params || []).forEach(p => {
+    const el = document.getElementById(`param-${name}-${p.name}`);
+    if (el && el.value) params[p.name] = el.value;
+  });
+
+  const spin = document.getElementById(`test-spin-${name}`);
+  const resultEl = document.getElementById(`test-result-${name}`);
+  spin.style.display = 'inline';
+  resultEl.textContent = '';
+  resultEl.className = 'test-result';
+
+  const res = await fetch(`/tools/${name}/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ params }),
+  });
+  spin.style.display = 'none';
+
+  const data = await res.json();
+  resultEl.className = `test-result ${data.success ? '' : 'error'}`;
+  resultEl.textContent = JSON.stringify(data.data ?? data.error, null, 2);
+  resultEl.style.display = 'block';
+}
+
+async function sync() {
+  document.getElementById('alert-box').innerHTML =
+    `<div class="alert alert-amber">Syncing — re-discovering API tools…</div>`;
+  await fetch('/sync', { method: 'POST' });
+  setTimeout(async () => {
+    await loadStatus();
+    await loadTools();
+    document.getElementById('alert-box').innerHTML =
+      `<div class="alert alert-green">✓ Sync complete</div>`;
+    setTimeout(() => { document.getElementById('alert-box').innerHTML = ''; }, 3000);
+  }, 2500);
+}
+
+// Init
+(async () => {
+  await loadStatus();
+  await loadTools();
+})();
+
+// Refresh status every 15s
+setInterval(loadStatus, 15000);
+</script>
+</body>
+</html>

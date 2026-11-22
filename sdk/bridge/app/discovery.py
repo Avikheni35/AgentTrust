@@ -1,0 +1,153 @@
+"""
+Discovers OpenAPI spec from the target API and converts it to Tool definitions.
+Runs entirely inside the client's network — spec never leaves.
+"""
+import re
+from typing import Any
+
+import httpx
+
+from .config import settings
+from .models import Tool, ToolParam
+
+_SPEC_PATHS = [
+    "/openapi.json", "/swagger.json", "/api-docs",
+    "/api/openapi.json", "/api/swagger.json",
+    "/v1/openapi.json", "/docs/openapi.json",
+    "/swagger/v1/swagger.json",
+]
+
+_WRITE_METHODS = {"post", "put", "patch", "delete"}
+
+# Categories inferred from path/tag keywords
+_CATEGORY_KEYWORDS = {
+    "finance":      ["invoice", "payment", "billing", "account", "ledger", "tax", "revenue", "cost"],
+    "sales":        ["sale", "order", "customer", "deal", "quote", "opportunity", "crm"],
+    "hr":           ["employee", "salary", "payroll", "leave", "attendance", "staff", "hr"],
+    "inventory":    ["product", "stock", "warehouse", "item", "inventory", "sku"],
+    "procurement":  ["purchase", "vendor", "supplier", "requisition", "po", "procurement"],
+    "support":      ["ticket", "issue", "case", "support", "helpdesk", "incident"],
+    "reporting":    ["report", "analytics", "dashboard", "metric", "summary", "stat"],
+}
+
+
+def _make_auth_headers() -> dict:
+    t = settings.api_auth_type
+    if t == "api_key":
+        return {settings.api_key_header: settings.api_key}
+    if t in ("bearer", "jwt_login"):
+        return {"Authorization": f"Bearer {settings.api_bearer_token}"}
+    if t == "basic":
+        import base64
+        creds = base64.b64encode(
+            f"{settings.api_username}:{settings.api_password}".encode()
+        ).decode()
+        return {"Authorization": f"Basic {creds}"}
+    return {}
+
+
+def _infer_category(path: str, tags: list[str], summary: str) -> str:
+    text = " ".join([path, summary] + tags).lower()
+    for category, keywords in _CATEGORY_KEYWORDS.items():
+        if any(kw in text for kw in keywords):
+            return category
+    return "general"
+
+
+def _path_to_name(method: str, path: str, operation_id: str | None) -> str:
+    """Convert GET /api/v1/invoices/{id} → get_invoice_by_id"""
+    if operation_id:
+        # Clean up camelCase/PascalCase operationId
+        name = re.sub(r"([A-Z])", r"_\1", operation_id).lower().strip("_")
+        return re.sub(r"[^a-z0-9_]", "_", name)[:60]
+    # Build from method + path
+    parts = [method.lower()]
+    for segment in path.strip("/").split("/"):
+        if segment.startswith("{"):
+            parts.append("by_" + segment.strip("{}"))
+        elif segment not in ("api", "v1", "v2", "v3"):
+            parts.append(re.sub(r"[^a-z0-9]", "_", segment.lower()))
+    return "_".join(p for p in parts if p)[:60]
+
+
+def _extract_params(detail: dict) -> list[ToolParam]:
+    params = []
+    # Path + query params
+    for p in detail.get("parameters", []):
+        schema = p.get("schema", {})
+        params.append(ToolParam(
+            name=p.get("name", ""),
+            location=p.get("in", "query"),
+            type=schema.get("type", "string"),
+            required=p.get("required", False),
+            description=p.get("description", ""),
+        ))
+    # Request body (simplified — extract top-level properties)
+    body = detail.get("requestBody", {})
+    content = body.get("content", {})
+    for media_type in ("application/json", "application/x-www-form-urlencoded"):
+        schema = content.get(media_type, {}).get("schema", {})
+        props = schema.get("properties", {})
+        required_body = schema.get("required", [])
+        for prop_name, prop_schema in props.items():
+            params.append(ToolParam(
+                name=prop_name,
+                location="body",
+                type=prop_schema.get("type", "string"),
+                required=prop_name in required_body,
+                description=prop_schema.get("description", ""),
+            ))
+        if props:
+            break
+    return params
+
+
+async def fetch_spec() -> dict | None:
+    base = settings.api_url.rstrip("/")
+    headers = _make_auth_headers()
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        for path in _SPEC_PATHS:
+            try:
+                resp = await client.get(f"{base}{path}", headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "paths" in data or "openapi" in data or "swagger" in data:
+                        return data
+            except Exception:
+                continue
+    return None
+
+
+def spec_to_tools(spec: dict) -> list[Tool]:
+    tools: list[Tool] = []
+    paths: dict[str, Any] = spec.get("paths", {})
+
+    for path, methods in paths.items():
+        for method, detail in methods.items():
+            if not isinstance(detail, dict):
+                continue
+            if method.lower() not in ("get", "post", "put", "patch", "delete"):
+                continue
+
+            tags = detail.get("tags", [])
+            summary = detail.get("summary", "") or detail.get("description", "")
+            operation_id = detail.get("operationId")
+            is_write = method.lower() in _WRITE_METHODS
+
+            name = _path_to_name(method, path, operation_id)
+            category = _infer_category(path, tags, summary)
+            params = _extract_params(detail)
+
+            tools.append(Tool(
+                name=name,
+                description=summary or f"{method.upper()} {path}",
+                method=method.upper(),
+                path=path,
+                params=params,
+                category=category,
+                sensitivity="confidential" if is_write else "internal",
+                enabled=not is_write,  # write ops disabled by default
+                is_write=is_write,
+            ))
+
+    return tools
