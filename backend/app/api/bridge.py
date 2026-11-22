@@ -33,12 +33,47 @@ class ToolDefinition(BaseModel):
 class RegisterRequest(BaseModel):
     api_url: str
     api_title: str = ""
+    bridge_url: str = ""
     tools: list[ToolDefinition]
 
 
 class ExecuteRequest(BaseModel):
     tool: str
     params: dict[str, Any] = {}
+
+
+# ── Internal helpers (used by query.py) ──────────────────────────────────────
+
+def get_enabled_tools(tenant_id: str) -> list[dict]:
+    """Return enabled bridge tools for a tenant (no auth needed — internal use)."""
+    info = _registry.get(tenant_id)
+    if not info:
+        return []
+    return [t for t in info["tools"].values() if t.get("enabled")]
+
+
+async def proxy_tool_call(tenant_id: str, tool_name: str, params: dict[str, Any]) -> dict:
+    """Call a tool on the bridge. Used by the query agentic loop."""
+    info = _registry.get(tenant_id)
+    if not info:
+        return {"success": False, "error": "No bridge registered for this tenant"}
+
+    tool = info["tools"].get(tool_name)
+    if not tool or not tool.get("enabled"):
+        return {"success": False, "error": f"Tool '{tool_name}' not found or disabled"}
+
+    bridge_url = info.get("bridge_url", "http://host.docker.internal:3010")
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            resp = await client.post(
+                f"{bridge_url}/execute",
+                json={"tool": tool_name, "params": params},
+            )
+            result = resp.json()
+            result["sensitivity"] = tool.get("sensitivity", "internal")
+            return result
+    except Exception as exc:
+        return {"success": False, "error": str(exc), "data": None}
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -53,6 +88,7 @@ async def register_bridge(
         "tenant_id": user.tenant_id,
         "api_url": body.api_url,
         "api_title": body.api_title,
+        "bridge_url": body.bridge_url or "http://host.docker.internal:3010",
         "tools": {t.name: t.model_dump() for t in body.tools},
     }
     enabled = sum(1 for t in body.tools if t.enabled)

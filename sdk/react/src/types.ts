@@ -18,6 +18,7 @@ export interface ChatMessage {
   approval_task_id?: string;
   policy_name?: string;
   pending_question?: string;
+  tool_calls_made?: string[];
 }
 
 export interface QueryResponse {
@@ -28,6 +29,7 @@ export interface QueryResponse {
   approval_required?: boolean;
   approval_task_id?: string | null;
   policy_name?: string | null;
+  tool_calls_made?: string[];
 }
 
 export interface ApprovalTask {

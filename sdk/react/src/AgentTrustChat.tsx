@@ -176,6 +176,7 @@ export function AgentTrustChat({
             approval_task_id: res.approval_task_id ?? undefined,
             policy_name: res.policy_name ?? undefined,
             pending_question: res.approval_required ? question : undefined,
+            tool_calls_made: res.tool_calls_made?.length ? res.tool_calls_made : undefined,
           },
         ]);
         if (res.citations.length > 0) setActiveCitations(res.citations);
@@ -516,6 +517,11 @@ function MessageBubble({
           )}
           {isPending && message.policy_name && (
             <span style={{ fontSize: 11, color: "#d97706" }}>{message.policy_name}</span>
+          )}
+          {!!message.tool_calls_made?.length && (
+            <span style={{ fontSize: 11, color: "#7c3aed", background: "#f5f3ff", borderRadius: 4, padding: "1px 6px" }}>
+              ⚡ {message.tool_calls_made.join(", ")}
+            </span>
           )}
           {!!message.latency_ms && (
             <span style={{ fontSize: 11, color: "#9ca3af" }}>{message.latency_ms}ms</span>

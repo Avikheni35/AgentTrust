@@ -20,6 +20,8 @@ class Settings:
     # Bridge settings
     bridge_port: int = int(os.getenv("BRIDGE_PORT", "3010"))
     tool_state_file: str = os.getenv("TOOL_STATE_FILE", "/data/tools.json")
+    # URL AgentTrust uses to call back into this bridge (must be reachable from AgentTrust)
+    bridge_callback_url: str = os.getenv("BRIDGE_CALLBACK_URL", "http://host.docker.internal:3010")
 
 
 settings = Settings()

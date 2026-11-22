@@ -51,6 +51,7 @@ async def _register_with_agenttrust() -> None:
     payload = {
         "api_url": settings.api_url,
         "api_title": _spec_title,
+        "bridge_url": settings.bridge_callback_url,
         "tools": tools_payload,
     }
     try:

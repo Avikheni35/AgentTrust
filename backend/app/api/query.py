@@ -1,10 +1,13 @@
+import json
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import service as audit_service
@@ -13,7 +16,6 @@ from app.config import settings
 from app.db.database import get_db
 from app.db.models import ApprovalTask
 from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
-from sqlalchemy import select
 from app.rag.retrieval import retrieve
 
 router = APIRouter(prefix="/query", tags=["Query"])
@@ -70,6 +72,101 @@ class QueryResponse(BaseModel):
     approval_required: bool = False
     approval_task_id: str | None = None
     policy_name: str | None = None
+    tool_calls_made: list[str] = []
+
+
+# ── Bridge tool helpers ───────────────────────────────────────────────────────
+
+def _tool_to_schema(tool: dict) -> dict:
+    """Convert a bridge tool definition to an OpenAI function-calling schema."""
+    type_map = {"integer": "integer", "number": "number", "boolean": "boolean"}
+    properties: dict = {}
+    required: list[str] = []
+    for p in tool.get("params", []):
+        properties[p["name"]] = {
+            "type": type_map.get(p.get("type", "string"), "string"),
+            "description": p.get("description") or p["name"],
+        }
+        if p.get("required"):
+            required.append(p["name"])
+    return {
+        "type": "function",
+        "function": {
+            "name": tool["name"],
+            "description": tool.get("description", f"Call {tool['name']}"),
+            "parameters": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            },
+        },
+    }
+
+
+async def _hybrid_query(
+    llm: ChatOpenAI,
+    question: str,
+    chunks: list,
+    bridge_tools: list[dict],
+    tenant_id: str,
+    today: str,
+) -> tuple[str, list[Citation], list[str]]:
+    """RAG context + live bridge tools — agentic loop, max 3 tool calls."""
+    from app.api.bridge import proxy_tool_call
+
+    context = (
+        "\n\n".join(
+            f"[{i}] {c.document_name} ({c.source_system}):\n{c.content}"
+            for i, c in enumerate(chunks, 1)
+        )
+        if chunks
+        else "No document sources available."
+    )
+
+    system_prompt = (
+        f"Today's date is {today}.\n"
+        "You answer questions using two sources:\n"
+        "1. Retrieved document chunks (provided as Sources below)\n"
+        "2. Live API tools you can call for real-time or specific data\n\n"
+        "Use document sources for policies, historical records, and static information.\n"
+        "Use API tools when you need live data, specific record lookups, or when sources lack detail.\n"
+        "You may combine both. Cite document chunks with [1], [2], etc.\n"
+        "If monetary amounts appear to be in cents (large integers), divide by 100 and show in €.\n\n"
+        f"Sources:\n{context}"
+    )
+
+    llm_with_tools = llm.bind_tools([_tool_to_schema(t) for t in bridge_tools])
+    messages: list = [SystemMessage(content=system_prompt), HumanMessage(content=question)]
+    tool_calls_made: list[str] = []
+
+    for _ in range(3):
+        response = await llm_with_tools.ainvoke(messages)
+        messages.append(response)
+
+        if not response.tool_calls:
+            break
+
+        for tc in response.tool_calls:
+            tool_calls_made.append(tc["name"])
+            result = await proxy_tool_call(tenant_id, tc["name"], tc.get("args", {}))
+            content = json.dumps(
+                result.get("data") or {"error": result.get("error", "unknown error")},
+                default=str,
+            )
+            messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+
+    answer = response.content or "I was unable to generate an answer."
+    citations = [
+        Citation(
+            id=i,
+            source_system=c.source_system,
+            document_name=c.document_name,
+            excerpt=c.content[:200],
+            similarity=round(c.similarity, 3),
+        )
+        for i, c in enumerate(chunks, 1)
+    ]
+    return answer, citations, tool_calls_made
 
 
 @router.post("", response_model=QueryResponse)
@@ -189,23 +286,36 @@ async def query(
         )
 
     # ── ALLOW (or pre-approved retry) — generate answer ──────────────────────
-    if not chunks:
+    from app.api.bridge import get_enabled_tools
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    llm = ChatOpenAI(
+        model=settings.openai_llm_model,
+        api_key=settings.openai_api_key,
+        temperature=0,
+    )
+    bridge_tools = get_enabled_tools(user.tenant_id)
+    tool_calls_made: list[str] = []
+
+    if not chunks and not bridge_tools:
         answer = "No authorized sources were found for your question."
         citations = []
+
+    elif bridge_tools:
+        # Hybrid mode: RAG context + live API tools via bridge
+        answer, citations, tool_calls_made = await _hybrid_query(
+            llm, body.question, chunks, bridge_tools, user.tenant_id, today
+        )
+
     else:
+        # RAG-only path
         context = "\n\n".join(
             f"[{i}] {c.document_name} ({c.source_system}):\n{c.content}"
             for i, c in enumerate(chunks, 1)
         )
-        llm = ChatOpenAI(
-            model=settings.openai_llm_model,
-            api_key=settings.openai_api_key,
-            temperature=0,
-        )
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         prompt = (
             f"Today's date is {today}. Use this to interpret relative time references "
-            f"like 'last month', 'this week', 'yesterday', etc.\n"
+            "like 'last month', 'this week', 'yesterday', etc.\n"
             "Answer using ONLY the provided sources. Cite each with [1], [2], etc. "
             "If the sources do not contain data for the requested time period, say so explicitly.\n"
             "If monetary amounts appear to be in cents (unusually large integers), convert them to "
@@ -214,7 +324,6 @@ async def query(
         )
         response = await llm.ainvoke(prompt)
         answer = response.content
-
         citations = [
             Citation(
                 id=i,
@@ -238,6 +347,7 @@ async def query(
             "chunks_used": len(chunks),
             "chunks_filtered": filtered_count,
             "latency_ms": latency_ms,
+            "bridge_tools_used": tool_calls_made,
             "policy_decision": policy_result.decision if policy_result else "pre_approved",
         },
     )
@@ -247,4 +357,5 @@ async def query(
         citations=citations,
         unauthorized_sources_filtered=filtered_count,
         latency_ms=latency_ms,
+        tool_calls_made=tool_calls_made,
     )
