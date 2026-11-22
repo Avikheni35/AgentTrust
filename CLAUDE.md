@@ -38,6 +38,8 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 | API docs (Swagger) | http://localhost:8000/docs |
 | Keycloak admin | http://localhost:8080 |
 
+**Route prefix note**: FastAPI mounts all routes under `/v1` (e.g. `POST /v1/query`). Nginx rewrites `/api/*` → `/v1/*`, so the frontend's `lib/api.ts` uses `/api` as its base. When testing the API directly, use `/v1`.
+
 ## Environment setup
 
 Copy `.env.example` to `.env` and set at minimum:
@@ -45,6 +47,14 @@ Copy `.env.example` to `.env` and set at minimum:
 - `KEYCLOAK_CLIENT_SECRET` — set to a real value in production
 
 All service URLs in `.env.example` use Docker Compose internal hostnames (`postgres`, `redis`, `keycloak`). Change them to `localhost` equivalents when running services outside Docker.
+
+Additional configurable env vars (with defaults):
+- `OPENAI_LLM_MODEL` — `gpt-4o-mini`
+- `OPENAI_EMBEDDING_MODEL` — `text-embedding-3-small`
+- `OPENAI_EMBEDDING_DIMENSIONS` — `1536`
+- `MAX_RETRIEVAL_CHUNKS` — `8`
+
+In local development, JWT claims without a `tenant_id` field resolve to `"default"` (`auth/dependencies.py:50`). The default tenant is auto-created on startup (`main.py:_seed_default_tenant`).
 
 ## Architecture
 
@@ -72,6 +82,31 @@ AgentTrust is a multi-tenant AI trust layer. Every AI agent query flows through:
 | `lib/auth.tsx` | Keycloak-js auth context; `useAuth()` returns `{ token, user, logout }` |
 | `lib/types.ts` | Shared TypeScript types (Connector, Document, AuditEvent, etc.) |
 | `components/` | Sidebar and shared UI components |
+
+### Adding a new API route
+
+1. Add a router file in `backend/app/api/`.
+2. Inject auth with `user: UserContext = Depends(get_current_user)` or the role-gated variant `Depends(require_role("admin"))` from `app.auth.dependencies`.
+3. Register the router in `backend/app/main.py` with `app.include_router(..., prefix="/v1")`.
+4. Add typed client functions to `frontend/src/lib/api.ts` using the `request<T>()` helper.
+
+### Policy rules JSON schema
+
+Policies stored in `policies.rules` follow this shape:
+```json
+{
+  "action": "approve_invoice",
+  "conditions": [
+    { "source": "action_data", "field": "amount", "operator": "greater_than", "value": 10000 },
+    { "source": "user",        "field": "role",   "operator": "in",           "value": ["finance_controller"] }
+  ]
+}
+```
+`source: "user"` maps to `{ role, department, region }` from the JWT; `source: "action_data"` maps to the `action_data` dict passed by the orchestrator. Supported operators: `equals`, `not_equals`, `greater_than`, `less_than`, `in`, `not_in`, `contains`. Higher `priority` values match first.
+
+### Tests
+
+There are currently no automated tests in this repository.
 
 ### Key design constraints
 
