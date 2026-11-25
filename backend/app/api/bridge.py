@@ -93,7 +93,7 @@ async def get_bridge_connectors(
             "name": c.name,
             "base_url": c.base_url,
             "auth_type": c.auth_type,
-            # NOTE: credentials never leave the cloud — bridge supplies its own
+            "auth_config": c.auth_config or {},
             "spec_url": c.spec_url,
             "sensitivity_map": sensitivity_map,
         })

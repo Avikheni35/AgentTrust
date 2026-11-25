@@ -132,7 +132,7 @@ async def group_endpoints(spec: dict) -> list[dict]:
         return []
 
     from app.llm.providers import get_chat_model
-    llm = get_chat_model(temperature=0)
+    llm = get_chat_model()
 
     prompt = f"""You are analysing an enterprise API spec.
 Group the following API endpoints into logical business categories such as Finance, Procurement, HR, Sales, Inventory, Customers, Support, or similar.
@@ -180,6 +180,8 @@ Endpoints:
 
 async def validate_connection(base_url: str, auth_type: str, auth_config: dict) -> bool:
     """Quick check that the base URL is reachable with the given credentials."""
+    import structlog
+    log = structlog.get_logger()
     base_url = base_url.rstrip("/")
     try:
         bearer = None
@@ -188,6 +190,8 @@ async def validate_connection(base_url: str, auth_type: str, auth_config: dict) 
         headers = _make_headers(auth_type, auth_config, bearer)
         async with httpx.AsyncClient(timeout=8, follow_redirects=True) as client:
             resp = await client.get(base_url, headers=headers)
+            log.info("validate_connection", url=base_url, status=resp.status_code)
             return resp.status_code < 500
-    except Exception:
+    except Exception as exc:
+        log.warning("validate_connection_failed", url=base_url, error=str(exc))
         return False

@@ -3,6 +3,7 @@ Executes a tool call against the client's API.
 Builds the HTTP request from tool definition + params, applies auth.
 Raw data never leaves this process.
 """
+import time
 from typing import Any
 
 import httpx
@@ -10,9 +11,48 @@ import httpx
 from .config import settings
 from .models import Tool
 
+# JWT cache: base_url → (token, expiry_timestamp)
+_jwt_cache: dict[str, tuple[str, float]] = {}
+_JWT_TTL = 55 * 60  # 55 minutes (refresh before typical 1h expiry)
+_JWT_DISK_FILE = "/data/jwt_tokens.json"
+
+
+def _load_jwt_cache():
+    """Load persisted tokens from disk on startup."""
+    import json
+    from pathlib import Path
+    p = Path(_JWT_DISK_FILE)
+    if p.exists():
+        try:
+            data = json.loads(p.read_text())
+            now = time.time()
+            for key, (token, expiry) in data.items():
+                if expiry > now:  # only load non-expired tokens
+                    _jwt_cache[key] = (token, expiry)
+        except Exception:
+            pass
+
+
+def _save_jwt_cache():
+    """Persist current token cache to disk."""
+    import json
+    from pathlib import Path
+    try:
+        Path(_JWT_DISK_FILE).write_text(json.dumps(_jwt_cache))
+    except Exception:
+        pass
+
+
+_load_jwt_cache()
+
 
 async def _get_jwt_token_for(base_url: str, auth) -> str:
-    """auth is an AuthConfig or settings-like object."""
+    """Caches the JWT in memory + disk for 55 min to avoid rate-limiting login endpoints."""
+    cache_key = f"{base_url}:{getattr(auth, 'username', '')}"
+    cached = _jwt_cache.get(cache_key)
+    if cached and time.time() < cached[1]:
+        return cached[0]
+
     login_path = getattr(auth, "login_path", settings.api_login_path)
     if not login_path.startswith("http"):
         from urllib.parse import urlparse
@@ -27,7 +67,6 @@ async def _get_jwt_token_for(base_url: str, auth) -> str:
     token_field = getattr(auth, "token_field", settings.api_token_field)
     login_extra = getattr(auth, "login_extra", {}) or {}
 
-    # Legacy env-var tenantCode support
     if not login_extra and settings.api_login_tenant_code:
         login_extra = {"tenantCode": settings.api_login_tenant_code}
 
@@ -36,7 +75,11 @@ async def _get_jwt_token_for(base_url: str, auth) -> str:
     async with httpx.AsyncClient(timeout=10) as client:
         resp = await client.post(login_url, json=body)
         resp.raise_for_status()
-        return resp.json()[token_field]
+        token = resp.json()[token_field]
+
+    _jwt_cache[cache_key] = (token, time.time() + _JWT_TTL)
+    _save_jwt_cache()
+    return token
 
 
 async def _auth_headers_for(base_url: str, auth) -> dict:

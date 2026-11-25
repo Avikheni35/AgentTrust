@@ -36,6 +36,7 @@ export async function query(
       question,
       source_systems: opts?.sourceSystems,
       approved_task_id: opts?.approvedTaskId,
+      enable_bridge: true,
     }),
   });
 }

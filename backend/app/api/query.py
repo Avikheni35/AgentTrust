@@ -131,31 +131,47 @@ async def _hybrid_query(
 
     system_prompt = (
         f"Today's date is {today}.\n"
-        "You answer questions using two sources:\n"
-        "1. Retrieved document chunks (provided as Sources below)\n"
-        "2. Live API tools you can call for real-time or specific data\n\n"
-        "Use document sources for policies, historical records, and static information.\n"
-        "Use API tools when you need live data, specific record lookups, or when sources lack detail.\n"
-        "You may combine both. Cite document chunks with [1], [2], etc.\n"
+        "You are an AI assistant with access to both document knowledge and live API tools.\n"
+        "You can perform READ operations (fetch data, look up records) AND WRITE operations "
+        "(create orders, book tables, add items, update records) using the available tools.\n"
+        "When the user asks you to book, create, add, update, or perform any action — use the available tools to do it immediately. Do not ask for confirmation.\n"
+        "Do not refuse write operations; the policy layer has already approved the tools available to you.\n"
+        "Restaurant booking rules:\n"
+        "  - Book a table: call post_orders with table_id='<table_number>' (e.g. table_id='7' for table 7). Do NOT call get_tables first.\n"
+        "  - Add items: items require a menu_item_id — call get_menu_items to find the item's _id, then call post_orders_by_id_items with the order's _id and items=[{menu_item_id:'...', quantity:N}].\n"
+        "  - For book+items in one request: call get_menu_items and post_orders in the same turn (parallel), then call post_orders_by_id_items in the next turn.\n"
+        "  - After post_orders_by_id_items succeeds, give the user a confirmation message immediately. Do not call any more tools.\n\n"
+        "Sources (use these for context, cite as [1], [2], etc.):\n"
         "Monetary fields ending in 'Cents' are integers in euro-cents — divide by 100 to show in €. "
         "All other monetary fields (floats) are already in €.\n\n"
-        f"Sources:\n{context}"
+        f"{context}"
     )
 
     llm_with_tools = llm.bind_tools([_tool_to_schema(t) for t in bridge_tools])
     messages: list = [SystemMessage(content=system_prompt), HumanMessage(content=question)]
     tool_calls_made: list[str] = []
+    # Track write tool call counts — allow at most 2 attempts (1 retry after validation error)
+    write_attempts: dict[str, int] = {}
 
-    for _ in range(3):
+    for _ in range(6):
         response = await llm_with_tools.ainvoke(messages)
         messages.append(response)
 
         if not response.tool_calls:
             break
 
+        seen_tools: set[str] = set()
         for tc in response.tool_calls:
-            tool_calls_made.append(tc["name"])
-            result = await proxy_tool_call(tenant_id, tc["name"], tc.get("args", {}))
+            name = tc["name"]
+            is_write = name.startswith(("post_", "put_", "patch_", "delete_"))
+            if name in seen_tools or (is_write and write_attempts.get(name, 0) >= 2):
+                messages.append(ToolMessage(content='{"skipped":"max attempts reached"}', tool_call_id=tc["id"]))
+                continue
+            seen_tools.add(name)
+            tool_calls_made.append(name)
+            result = await proxy_tool_call(tenant_id, name, tc.get("args", {}))
+            if is_write:
+                write_attempts[name] = write_attempts.get(name, 0) + 1
             content = json.dumps(
                 result.get("data") or {"error": result.get("error", "unknown error")},
                 default=str,
@@ -340,35 +356,10 @@ async def query(
     answer = ""
     citations: list[Citation] = []
 
-    # ── Bridge-first path ─────────────────────────────────────────────────────
-    # If the bridge tunnel is connected, delegate the full pipeline to it.
-    # The bridge uses local ChromaDB + fastembed — M3 data never leaves Docker.
-    # Only the question + relevant chunks cross to OpenAI for final wording.
-    if has_tunnel(user.tenant_id):
-        raw_token = request.headers.get("authorization", "").replace("Bearer ", "").strip()
-        bridge_result = await query_via_tunnel(
-            tenant_id=user.tenant_id,
-            question=body.question,
-            user_token=raw_token,
-            approved_tool=None,
-        )
-        if bridge_result and bridge_result.get("answer") and not bridge_result.get("denied"):
-            answer = bridge_result["answer"]
-            tool_calls_made = bridge_result.get("tool_calls_made", [])
-            # Map bridge citation format to our Citation schema
-            citations = [
-                Citation(
-                    id=c.get("id", i + 1),
-                    source_system="bridge",
-                    document_name=c.get("text", "")[:60] or "bridge-rag",
-                    excerpt=c.get("text", "")[:200],
-                    similarity=float(c.get("similarity", 0.0)),
-                )
-                for i, c in enumerate(bridge_result.get("citations", []))
-            ]
-
-    # ── Fallback: pgvector RAG + LLM (bridge offline or returned no answer) ─────
-    if not answer:
+    # ── pgvector RAG + LLM with live bridge tools ────────────────────────────
+    # Backend handles full pipeline: RAG retrieval → LLM with structured tool
+    # calling → final answer. Bridge tunnel is used only for tool execution.
+    if True:
         llm = get_chat_model()
         bridge_tools = get_enabled_tools(user.tenant_id)
 

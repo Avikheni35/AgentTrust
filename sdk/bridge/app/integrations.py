@@ -18,6 +18,7 @@ class AuthConfig:
     bearer_token: str = ""
     username: str = ""
     password: str = ""
+    username_field: str = "email"
     login_path: str = "/api/auth/login"
     token_field: str = "accessToken"
     login_extra: dict = field(default_factory=dict)  # extra fields sent in login body (e.g. tenantCode)

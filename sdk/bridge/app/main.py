@@ -87,21 +87,36 @@ async def _pull_connectors_from_cloud() -> int:
     count = 0
     for c in data.get("connectors", []):
         if c["id"] in existing_ids:
-            # Still refresh sensitivity map in case it changed
+            # Refresh auth and sensitivity from cloud in case they changed
+            ac = c.get("auth_config") or {}
+            from .integrations import get as _get_intg
+            intg_existing = _get_intg(c["id"])
+            if intg_existing:
+                intg_existing.auth.type = c.get("auth_type", intg_existing.auth.type)
+                intg_existing.auth.username = ac.get("username", intg_existing.auth.username)
+                intg_existing.auth.password = ac.get("password", intg_existing.auth.password)
+                intg_existing.auth.username_field = ac.get("username_field", "email")
+                intg_existing.auth.login_path = ac.get("login_path", intg_existing.auth.login_path)
+                intg_existing.auth.token_field = ac.get("token_field", intg_existing.auth.token_field)
+                intg_existing.auth.bearer_token = ac.get("token", intg_existing.auth.bearer_token)
+                intg_existing.auth.api_key = ac.get("key", intg_existing.auth.api_key)
+                intg_existing.auth.api_key_header = ac.get("header", intg_existing.auth.api_key_header)
             if c.get("sensitivity_map"):
                 _apply_sensitivity_map(c["id"], c["sensitivity_map"])
             continue
-        # Credentials never come from cloud — use local env vars
+        # Build auth from connector config stored in AgentTrust
+        ac = c.get("auth_config") or {}
         auth = AuthConfig(
-            type=settings.api_auth_type,
-            api_key=settings.api_key,
-            api_key_header=settings.api_key_header,
-            bearer_token=settings.api_bearer_token,
-            username=settings.api_username,
-            password=settings.api_password,
-            login_path=settings.api_login_path,
-            token_field=settings.api_token_field,
-            login_extra={"tenantCode": settings.api_login_tenant_code} if settings.api_login_tenant_code else {},
+            type=c.get("auth_type", settings.api_auth_type),
+            api_key=ac.get("key", settings.api_key),
+            api_key_header=ac.get("header", settings.api_key_header),
+            bearer_token=ac.get("token", settings.api_bearer_token),
+            username=ac.get("username", settings.api_username),
+            password=ac.get("password", settings.api_password),
+            username_field=ac.get("username_field", "email"),
+            login_path=ac.get("login_path", settings.api_login_path),
+            token_field=ac.get("token_field", settings.api_token_field),
+            login_extra=ac.get("login_extra", {"tenantCode": settings.api_login_tenant_code} if settings.api_login_tenant_code else {}),
         )
         intg = add(
             name=c["name"],
@@ -206,6 +221,8 @@ async def _sync_policy_and_register():
 async def _register_with_agenttrust():
     enabled = integrations.all_enabled_tools()
     tools_payload = [t.to_dict() for _, t in enabled]
+    if not tools_payload:
+        return  # nothing to register — don't overwrite a previous valid registration
     payload = {
         "api_url": settings.api_url or (integrations.get_all()[0].url if integrations.get_all() else ""),
         "api_title": "Multi-integration Bridge",

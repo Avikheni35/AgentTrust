@@ -237,8 +237,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
   const [baseUrl, setBaseUrl] = useState("");
   const [specUrl, setSpecUrl] = useState("");
   const [authType, setAuthType] = useState("api_key");
-  const [authConfigRaw, setAuthConfigRaw] = useState("{}");
-  const [authConfigError, setAuthConfigError] = useState(false);
+  const [authConfig, setAuthConfigEdit] = useState<Record<string, string>>({});
   const [groups, setGroups] = useState<{ id?: string; name: string; category: string; enabled: boolean; sensitivity: string; paths: string }[]>([]);
 
   useEffect(() => {
@@ -247,7 +246,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
       setBaseUrl(c.base_url);
       setSpecUrl((c as unknown as Record<string, unknown>).spec_url as string ?? "");
       setAuthType(c.auth_type);
-      setAuthConfigRaw(JSON.stringify((c as unknown as Record<string, unknown>).auth_config ?? {}, null, 2));
+      setAuthConfigEdit(((c as unknown as Record<string, unknown>).auth_config ?? {}) as Record<string, string>);
       setGroups((c.endpoint_groups ?? []).map((g) => ({
         id: g.id,
         name: g.name,
@@ -272,9 +271,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
     setDiscovering(true);
     setError(null);
     try {
-      let parsedConfig: Record<string, unknown> = {};
-      try { parsedConfig = JSON.parse(authConfigRaw); } catch { /* use empty */ }
-      const res = await discoverConnector(token, baseUrl, authType, parsedConfig as Record<string, string>, specUrl || undefined) as {
+      const res = await discoverConnector(token, baseUrl, authType, authConfig, specUrl || undefined) as {
         spec_found: boolean; groups: { name: string; category: string; endpoints: unknown[]; suggested_name_field?: string }[];
       };
       if (!res.spec_found || res.groups.length === 0) {
@@ -299,9 +296,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
     setSaving(true);
     setError(null);
     try {
-      let parsedConfig: Record<string, unknown> = {};
-      try { parsedConfig = JSON.parse(authConfigRaw); }
-      catch { setError("Auth config is not valid JSON."); setSaving(false); return; }
+      const parsedConfig: Record<string, unknown> = authConfig;
 
       const endpoint_groups = groups.map((g) => ({
         name: g.name,
@@ -314,7 +309,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
           content_fields: ["name", "description", "amount", "status"],
         })),
       }));
-      await updateConnector(token, connectorId, { name, base_url: baseUrl, spec_url: specUrl || undefined, auth_type: authType, auth_config: parsedConfig, endpoint_groups });
+      await updateConnector(token, connectorId, { name, base_url: baseUrl, spec_url: specUrl || undefined, auth_type: authType, auth_config: authConfig, endpoint_groups });
       onSaved();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -367,28 +362,73 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
               </div>
 
-              {/* Auth config — editable as raw JSON string */}
-              <div>
-                <label className="block text-xs font-medium text-gray-500 mb-1">
-                  Auth config (JSON)
-                  {authConfigError && <span className="ml-2 text-red-500">— invalid JSON</span>}
-                </label>
-                <textarea
-                  rows={5}
-                  value={authConfigRaw}
-                  onChange={(e) => {
-                    setAuthConfigRaw(e.target.value);
-                    try { JSON.parse(e.target.value); setAuthConfigError(false); }
-                    catch { setAuthConfigError(true); }
-                  }}
-                  spellCheck={false}
-                  className={clsx(
-                    "w-full rounded-lg border px-3 py-2 text-xs font-mono outline-none resize-none",
-                    authConfigError ? "border-red-300 focus:border-red-500" : "border-gray-300 focus:border-blue-500"
-                  )}
-                />
-                <p className="text-xs text-gray-400 mt-0.5">JWT Login example: {"{"}"username":"…","password":"…","login_extra":{"{"}"tenantCode":"demo"{"}"}{"}"}</p>
-              </div>
+              {/* Auth config — per-type fields */}
+              {authType === "api_key" && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Header name</label>
+                    <input value={authConfig.header ?? "X-API-Key"} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, header: e.target.value }))}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">API Key</label>
+                    <input type="password" value={authConfig.key ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, key: e.target.value }))}
+                      placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                </div>
+              )}
+              {authType === "bearer" && (
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Bearer Token</label>
+                  <input type="password" value={authConfig.token ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, token: e.target.value }))}
+                    placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                </div>
+              )}
+              {authType === "basic" && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Username</label>
+                    <input value={authConfig.username ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, username: e.target.value }))}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Password</label>
+                    <input type="password" value={authConfig.password ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, password: e.target.value }))}
+                      placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                </div>
+              )}
+              {authType === "jwt_login" && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Username / Email / Phone</label>
+                    <input value={authConfig.username ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, username: e.target.value }))}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Password</label>
+                    <input type="password" value={authConfig.password ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, password: e.target.value }))}
+                      placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-500 mb-1">Username field <span className="text-gray-400">(default: email)</span></label>
+                      <input value={authConfig.username_field ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, username_field: e.target.value }))}
+                        placeholder="email" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-500 mb-1">Token field <span className="text-gray-400">(default: accessToken)</span></label>
+                      <input value={authConfig.token_field ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, token_field: e.target.value }))}
+                        placeholder="accessToken" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-500 mb-1">Login path <span className="text-gray-400">(default: /api/auth/login)</span></label>
+                    <input value={authConfig.login_path ?? ""} onChange={(e) => setAuthConfigEdit((p) => ({ ...p, login_path: e.target.value }))}
+                      placeholder="/api/auth/login" className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+                  </div>
+                </div>
+              )}
 
               {/* Groups */}
               <div>
