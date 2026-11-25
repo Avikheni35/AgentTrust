@@ -10,6 +10,7 @@ import {
   getConnector,
   getConnectorLogs,
   listConnectors,
+  probeConnector,
   triggerSync,
   updateConnector,
 } from "@/lib/api";
@@ -459,6 +460,8 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
   const [baseUrl, setBaseUrl] = useState("");
   const [authType, setAuthType] = useState("api_key");
   const [authConfig, setAuthConfig] = useState<Record<string, string>>({});
+  const [probing, setProbing] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ reachable: boolean; spec_found: boolean; spec_url?: string; endpoint_count?: number; latency_ms?: number; error?: string } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [specFound, setSpecFound] = useState(false);
   const [specUrl, setSpecUrl] = useState<string | null>(null);
@@ -466,7 +469,22 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
   const [selectedGroups, setSelectedGroups] = useState<Record<string, { enabled: boolean; sensitivity: string }>>({});
   const [groupPaths, setGroupPaths] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleProbe() {
+    setError(null);
+    setProbeResult(null);
+    setProbing(true);
+    try {
+      const res = await probeConnector(token, baseUrl, authType, authConfig) as typeof probeResult;
+      setProbeResult(res);
+    } catch (e: unknown) {
+      setProbeResult({ reachable: false, spec_found: false, error: e instanceof Error ? e.message : "Probe failed" });
+    } finally {
+      setProbing(false);
+    }
+  }
 
   async function handleDiscover() {
     setError(null);
@@ -535,8 +553,9 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
             })),
           };
         });
-      await createConnector(token, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, spec_url: specUrl ?? undefined, endpoint_groups: groups });
-      onCreated();
+      const created = await createConnector(token, { name, base_url: baseUrl, auth_type: authType, auth_config: authConfig, spec_url: specUrl ?? undefined, endpoint_groups: groups }) as { id: string };
+      setCreatedId(created.id);
+      setStep("done");
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to save");
     } finally {
@@ -738,15 +757,74 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
             </div>
           )}
 
+          {/* Test connection */}
+          {step !== "configure" && step !== "done" && (
+            <div className="space-y-2">
+              <button
+                onClick={handleProbe}
+                disabled={probing || !baseUrl}
+                className="w-full rounded-lg border border-gray-300 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
+              >
+                {probing ? <><Loader2 className="h-4 w-4 animate-spin" />Testing…</> : "Test connection"}
+              </button>
+              {probeResult && (
+                <div className={clsx("rounded-lg px-4 py-3 text-sm", probeResult.reachable ? "bg-green-50 border border-green-200" : "bg-red-50 border border-red-200")}>
+                  {probeResult.reachable ? (
+                    <div className="flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-green-600 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="font-medium text-green-800">Connected ({probeResult.latency_ms}ms)</p>
+                        {probeResult.spec_found
+                          ? <p className="text-green-700 text-xs mt-0.5">OpenAPI spec found — {probeResult.endpoint_count} endpoints will be auto-discovered</p>
+                          : <p className="text-green-700 text-xs mt-0.5">No OpenAPI spec found — you can add endpoint groups manually below</p>}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <XCircle className="h-4 w-4 text-red-600 mt-0.5 shrink-0" />
+                      <div>
+                        <p className="font-medium text-red-800">Cannot connect</p>
+                        {probeResult.error && <p className="text-red-700 text-xs mt-0.5">{probeResult.error}</p>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Discover button */}
-          {step !== "configure" && (
+          {step !== "configure" && step !== "done" && (
             <button
               onClick={handleDiscover}
               disabled={discovering || !baseUrl}
               className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center justify-center gap-2"
             >
-              {discovering ? <><Loader2 className="h-4 w-4 animate-spin" />Discovering endpoints…</> : "Discover endpoints"}
+              {discovering ? <><Loader2 className="h-4 w-4 animate-spin" />Discovering endpoints…</> : "Discover & configure endpoints"}
             </button>
+          )}
+
+          {/* Done — show webhook URL */}
+          {step === "done" && createdId && (
+            <div className="rounded-lg bg-green-50 border border-green-200 px-4 py-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-green-600 shrink-0" />
+                <p className="font-medium text-green-800">Connector created — syncing in background</p>
+              </div>
+              <div>
+                <p className="text-xs font-medium text-gray-600 mb-1">Webhook URL (optional — for real-time events)</p>
+                <p className="text-xs text-gray-500 mb-2">POST any JSON event to this URL and AgentTrust will index it instantly. Configure it in your software&apos;s webhook settings.</p>
+                <div className="flex items-center gap-2">
+                  <code className="flex-1 rounded bg-gray-100 px-3 py-1.5 text-xs font-mono text-gray-700 truncate">
+                    {typeof window !== "undefined" ? window.location.origin : ""}/api/connectors/{createdId}/webhook
+                  </code>
+                  <button
+                    onClick={() => navigator.clipboard.writeText(`${window.location.origin}/api/connectors/${createdId}/webhook`)}
+                    className="rounded border border-gray-200 px-2 py-1.5 text-xs text-gray-500 hover:bg-gray-100 shrink-0"
+                  >Copy</button>
+                </div>
+              </div>
+            </div>
           )}
 
           {/* Configure groups */}
@@ -804,17 +882,25 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
 
         {/* Footer */}
         <div className="flex items-center justify-end gap-3 border-t border-gray-100 px-6 py-4">
-          <button onClick={onClose} className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
-            Cancel
-          </button>
-          {step === "configure" && (
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
-            >
-              {saving ? <><Loader2 className="h-4 w-4 animate-spin" />Saving…</> : "Save & sync"}
+          {step === "done" ? (
+            <button onClick={onCreated} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 transition-colors">
+              Done
             </button>
+          ) : (
+            <>
+              <button onClick={onClose} className="rounded-lg border border-gray-200 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+                Cancel
+              </button>
+              {step === "configure" && (
+                <button
+                  onClick={handleSave}
+                  disabled={saving}
+                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
+                >
+                  {saving ? <><Loader2 className="h-4 w-4 animate-spin" />Saving…</> : "Save & sync"}
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

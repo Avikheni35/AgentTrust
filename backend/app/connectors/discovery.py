@@ -5,7 +5,6 @@ import json
 from typing import Any
 
 import httpx
-from langchain_openai import ChatOpenAI
 
 from app.config import settings
 
@@ -125,18 +124,15 @@ def _summarise_spec(spec: dict) -> list[dict]:
 
 async def group_endpoints(spec: dict) -> list[dict]:
     """
-    Use GPT to group endpoints into business categories.
+    Use the configured LLM to group endpoints into business categories.
     Returns a list of groups, each with name, category, and endpoints.
     """
     summary = _summarise_spec(spec)
     if not summary:
         return []
 
-    llm = ChatOpenAI(
-        model=settings.openai_llm_model,
-        api_key=settings.openai_api_key,
-        temperature=0,
-    )
+    from app.llm.providers import get_chat_model
+    llm = get_chat_model(temperature=0)
 
     prompt = f"""You are analysing an enterprise API spec.
 Group the following API endpoints into logical business categories such as Finance, Procurement, HR, Sales, Inventory, Customers, Support, or similar.

@@ -1,6 +1,7 @@
+import json
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,9 +26,15 @@ def _require_admin(user: UserContext):
 
 class DiscoverRequest(BaseModel):
     base_url: str
-    auth_type: str  # api_key | bearer | basic | oauth2
+    auth_type: str  # api_key | bearer | basic | oauth2 | jwt_login | none
     auth_config: dict = {}
     spec_url: str | None = None
+
+
+class ProbeRequest(BaseModel):
+    base_url: str
+    auth_type: str = "none"
+    auth_config: dict = {}
 
 
 class EndpointGroupIn(BaseModel):
@@ -67,6 +74,36 @@ class EndpointGroupUpdate(BaseModel):
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
+
+@router.post("/probe")
+async def probe(
+    body: ProbeRequest,
+    user: UserContext = Depends(get_current_user),
+):
+    """
+    Quick reachability + spec probe — returns whether the URL is reachable,
+    HTTP status, and whether a spec was found, without grouping endpoints.
+    Use this as the 'Test connection' step before full discovery.
+    """
+    _require_admin(user)
+    import time, httpx as _httpx
+
+    result: dict = {"reachable": False, "status_code": None, "spec_found": False, "spec_url": None, "error": None}
+    t0 = time.monotonic()
+    try:
+        reachable = await validate_connection(body.base_url, body.auth_type, body.auth_config)
+        result["reachable"] = reachable
+        result["latency_ms"] = int((time.monotonic() - t0) * 1000)
+        if reachable:
+            spec = await discover_spec(body.base_url, body.auth_type, body.auth_config)
+            if spec:
+                result["spec_found"] = True
+                result["spec_url"] = spec["spec_url"]
+                result["endpoint_count"] = len(spec["spec"].get("paths", {}))
+    except Exception as exc:
+        result["error"] = str(exc)
+    return result
+
 
 @router.post("/discover")
 async def discover(
@@ -344,6 +381,45 @@ async def get_logs(
         }
         for l in logs
     ]
+
+
+@router.post("/{connector_id}/webhook")
+async def receive_webhook(
+    connector_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Universal inbound webhook — any external system can POST events here.
+    AgentTrust indexes the payload into the RAG store so it's immediately queryable.
+    No auth token required; the connector_id in the URL acts as the secret.
+    """
+    result = await db.execute(
+        select(Connector).where(Connector.id == connector_id)
+    )
+    connector = result.scalar_one_or_none()
+    if not connector:
+        raise HTTPException(status_code=404, detail="Connector not found")
+
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {"raw": (await request.body()).decode("utf-8", errors="replace")}
+
+    # Index the webhook payload as a document chunk for immediate RAG availability
+    from app.rag.ingestion import ingest_text
+    event_type = payload.get("event", payload.get("type", "webhook_event"))
+    text = json.dumps(payload, indent=2, ensure_ascii=False)
+    title = f"{connector.name} — {event_type}"
+    await ingest_text(
+        tenant_id=connector.tenant_id,
+        source_system=connector.name,
+        title=title,
+        text=text,
+        db=db,
+    )
+
+    return {"status": "ok", "indexed": True, "event": event_type}
 
 
 @router.delete("/{connector_id}", status_code=status.HTTP_204_NO_CONTENT)

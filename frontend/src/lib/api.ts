@@ -181,6 +181,18 @@ export async function triggerSync(token: string, id: string) {
   return request(`/connectors/${id}/sync`, token, { method: "POST" });
 }
 
+export async function probeConnector(
+  token: string,
+  base_url: string,
+  auth_type: string,
+  auth_config: Record<string, unknown>,
+) {
+  return request("/connectors/probe", token, {
+    method: "POST",
+    body: JSON.stringify({ base_url, auth_type, auth_config }),
+  });
+}
+
 export async function getConnectorLogs(token: string, id: string) {
   return request<import("./types").ConnectorSyncLog[]>(`/connectors/${id}/logs`, token);
 }
