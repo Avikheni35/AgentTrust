@@ -120,6 +120,7 @@ async def _hybrid_query(
     tenant_id: str,
     today: str,
     custom_prompt: str = "",
+    user: "UserContext | None" = None,
 ) -> tuple[str, list[Citation], list[str]]:
     """RAG context + live bridge tools — agentic loop, max 6 tool call rounds."""
     from app.api.bridge_tunnel import call_via_tunnel
@@ -135,14 +136,23 @@ async def _hybrid_query(
         else "No document sources available."
     )
 
+    # Build authenticated user identity line for the system prompt
+    _identity = ""
+    if user:
+        _roles = ", ".join(user.roles or [])
+        _dept = f", department: {user.department}" if user.department else ""
+        _identity = f"The authenticated user is {user.email} (roles: {_roles}{_dept}).\n"
+
     system_prompt = (
         f"Today's date is {today}.\n"
+        f"{_identity}"
         "You are an AI assistant with access to both document knowledge and live API tools.\n"
         "You can perform READ and WRITE operations using the available tools.\n"
+        "All tools listed here are pre-authorized for this user — call them without self-restricting based on role hints in descriptions.\n"
         "When the user requests an action — use the tools to do it immediately. Do not ask for confirmation.\n"
-        "Do not refuse write operations; the policy layer has already approved the tools available to you.\n"
         "When a tool call fails with a validation error, fix the params and retry once using data from earlier tool results.\n"
         "Stop calling tools and give a final answer as soon as the action succeeds or clearly cannot be done.\n"
+        "For identity questions (who am I, what is my role, etc.) answer from the authenticated user info above, not from document sources.\n"
     )
     if custom_prompt:
         system_prompt += f"\n{custom_prompt}\n"
@@ -198,6 +208,18 @@ async def _hybrid_query(
     return answer, citations, tool_calls_made
 
 
+_IDENTITY_PATTERNS = [
+    "who am i", "who are you", "what is my role", "what's my role",
+    "what are my roles", "my account", "my profile", "am i logged in",
+    "what user am i", "what is my name", "my email",
+]
+
+
+def _is_identity_question(q: str) -> bool:
+    q = q.lower().strip()
+    return any(pat in q for pat in _IDENTITY_PATTERNS)
+
+
 @router.post("", response_model=QueryResponse)
 @limiter.limit("30/minute")
 async def query(
@@ -207,6 +229,22 @@ async def query(
     db: AsyncSession = Depends(get_db),
 ):
     start = time.monotonic()
+
+    # Short-circuit identity questions — answer from JWT, never from RAG
+    if _is_identity_question(body.question):
+        roles_str = ", ".join(user.roles) if user.roles else "none"
+        parts = [f"You are logged in as **{user.email}**."]
+        parts.append(f"Roles: **{roles_str}**.")
+        if user.department:
+            parts.append(f"Department: **{user.department}**.")
+        if user.region:
+            parts.append(f"Region: **{user.region}**.")
+        return QueryResponse(
+            answer=" ".join(parts),
+            citations=[],
+            unauthorized_sources_filtered=0,
+            latency_ms=int((time.monotonic() - start) * 1000),
+        )
 
     chunks, filtered_count = await retrieve(
         db,
@@ -394,6 +432,7 @@ async def query(
             answer, citations, tool_calls_made = await _hybrid_query(
                 llm, body.question, chunks, bridge_tools, user.tenant_id, today,
                 custom_prompt=custom_prompt,
+                user=user,
             )
 
         else:
