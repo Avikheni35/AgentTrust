@@ -39,67 +39,80 @@ class CallerIdentity:
 
 _ANONYMOUS = CallerIdentity(user_id="anonymous", email="anonymous", roles=[], authenticated=False)
 
+# Cache: (username, password) → (CallerIdentity, expiry_timestamp)
+_credential_cache: dict[tuple[str, str], tuple["CallerIdentity", float]] = {}
 
-async def _resolve_identity(authorization: str) -> CallerIdentity:
-    """Decode a Keycloak JWT or exchange an offline/refresh token to get caller identity."""
+
+def _decode_jwt_identity(token: str) -> "CallerIdentity | None":
+    """Decode an AgentTrust or Keycloak JWT access token into a CallerIdentity."""
+    if token.count(".") != 2:
+        return None
+    try:
+        import base64, json as _json
+        payload_b64 = token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = _json.loads(base64.urlsafe_b64decode(payload_b64))
+        roles = (
+            payload.get("roles")
+            or payload.get("realm_access", {}).get("roles", [])
+        )
+        return CallerIdentity(
+            user_id=payload.get("sub", "unknown"),
+            email=payload.get("email") or payload.get("preferred_username", "unknown"),
+            roles=roles if isinstance(roles, list) else [roles],
+            authenticated=True,
+        )
+    except Exception:
+        return None
+
+
+async def _login_with_credentials(username: str, password: str) -> "CallerIdentity | None":
+    """Exchange username+password against AgentTrust for a JWT and decode identity. Result is cached 7 hours."""
+    import time
+    cache_key = (username, password)
+    cached = _credential_cache.get(cache_key)
+    if cached and cached[1] > time.time():
+        return cached[0]
+
+    at_url = settings.at_url
+    if not at_url:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            resp = await client.post(
+                f"{at_url}/v1/auth/login",
+                json={"email": username, "password": password},
+            )
+            if resp.status_code == 200:
+                token = resp.json().get("access_token", "")
+                identity = _decode_jwt_identity(token)
+                if identity:
+                    _credential_cache[cache_key] = (identity, time.time() + 7 * 3600)
+                    return identity
+    except Exception as e:
+        print(f"[mcp] credential login failed for {username}: {e}")
+    return None
+
+
+async def _resolve_identity(authorization: str, at_username: str = "", at_password: str = "") -> CallerIdentity:
+    """Resolve caller identity from:
+    1. X-AT-Username + X-AT-Password headers (employee credentials)
+    2. Authorization: Bearer <jwt> header
+    Falls back to anonymous if neither is provided or valid.
+    """
+    # Employee credential headers take priority
+    if at_username and at_password:
+        identity = await _login_with_credentials(at_username, at_password)
+        if identity:
+            return identity
+
     token = authorization.replace("Bearer ", "").strip()
     if not token:
         return _ANONYMOUS
 
-    # Try to decode as a JWT access token first (3 dot-separated parts)
-    if token.count(".") == 2:
-        try:
-            import base64, json as _json
-            payload_b64 = token.split(".")[1]
-            payload_b64 += "=" * (-len(payload_b64) % 4)
-            payload = _json.loads(base64.urlsafe_b64decode(payload_b64))
-            # Support both AgentTrust JWT format (roles: [...]) and Keycloak format
-            roles = (
-                payload.get("roles")
-                or payload.get("realm_access", {}).get("roles", [])
-            )
-            return CallerIdentity(
-                user_id=payload.get("sub", "unknown"),
-                email=payload.get("email") or payload.get("preferred_username", "unknown"),
-                roles=roles if isinstance(roles, list) else [roles],
-                authenticated=True,
-            )
-        except Exception:
-            pass
-
-    # Try as an offline/refresh token — exchange for access token
-    kc_url = settings.at_keycloak_url
-    if not kc_url:
-        from urllib.parse import urlparse
-        p = urlparse(settings.at_url)
-        kc_url = f"{p.scheme}://{p.hostname}:8080"
-
-    try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            resp = await client.post(
-                f"{kc_url}/realms/{settings.at_keycloak_realm}/protocol/openid-connect/token",
-                data={
-                    "client_id": settings.at_keycloak_client_id,
-                    "grant_type": "refresh_token",
-                    "refresh_token": token,
-                },
-            )
-            if resp.status_code == 200:
-                access_token = resp.json()["access_token"]
-                # Decode the new access token
-                import base64, json as _json
-                payload_b64 = access_token.split(".")[1]
-                payload_b64 += "=" * (-len(payload_b64) % 4)
-                payload = _json.loads(base64.urlsafe_b64decode(payload_b64))
-                roles = payload.get("realm_access", {}).get("roles", [])
-                return CallerIdentity(
-                    user_id=payload.get("sub", "unknown"),
-                    email=payload.get("email") or payload.get("preferred_username", "unknown"),
-                    roles=roles,
-                    authenticated=True,
-                )
-    except Exception:
-        pass
+    identity = _decode_jwt_identity(token)
+    if identity:
+        return identity
 
     return _ANONYMOUS
 
@@ -183,9 +196,14 @@ async def _check_policy(caller: CallerIdentity, tool) -> str | None:
 
 
 @router.post("")
-async def mcp_post(body: dict, authorization: str = Header(default="")):
-    """MCP JSON-RPC 2.0. Pass a Keycloak token to identify the caller."""
-    caller = await _resolve_identity(authorization)
+async def mcp_post(
+    body: dict,
+    authorization: str = Header(default=""),
+    x_at_username: str = Header(default="", alias="X-AT-Username"),
+    x_at_password: str = Header(default="", alias="X-AT-Password"),
+):
+    """MCP JSON-RPC 2.0. Identify caller via X-AT-Username/X-AT-Password or Bearer JWT."""
+    caller = await _resolve_identity(authorization, x_at_username, x_at_password)
     method = body.get("method")
     req_id = body.get("id")
     params = body.get("params", {})
