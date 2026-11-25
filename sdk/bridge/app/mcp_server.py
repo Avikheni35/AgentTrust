@@ -222,10 +222,7 @@ async def mcp_post(body: dict, authorization: str = Header(default="")):
         }
 
     if method == "tools/call":
-        # Require authentication for tool execution
-        if not caller.authenticated:
-            return _rpc_error(req_id, -32600,
-                "Authentication required. Add your Keycloak token to the Authorization header.")
+        # Auth is optional for local MCP clients — anonymous callers still go through policy check
 
         tool_name = params.get("name")
         arguments = params.get("arguments", {})
