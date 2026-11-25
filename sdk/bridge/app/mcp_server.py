@@ -53,11 +53,15 @@ async def _resolve_identity(authorization: str) -> CallerIdentity:
             payload_b64 = token.split(".")[1]
             payload_b64 += "=" * (-len(payload_b64) % 4)
             payload = _json.loads(base64.urlsafe_b64decode(payload_b64))
-            roles = payload.get("realm_access", {}).get("roles", [])
+            # Support both AgentTrust JWT format (roles: [...]) and Keycloak format
+            roles = (
+                payload.get("roles")
+                or payload.get("realm_access", {}).get("roles", [])
+            )
             return CallerIdentity(
                 user_id=payload.get("sub", "unknown"),
                 email=payload.get("email") or payload.get("preferred_username", "unknown"),
-                roles=roles,
+                roles=roles if isinstance(roles, list) else [roles],
                 authenticated=True,
             )
         except Exception:

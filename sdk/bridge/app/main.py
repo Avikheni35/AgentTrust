@@ -509,66 +509,7 @@ async def query(body: QueryRequest):
     return result
 
 
-# ── MCP endpoint (for Claude Desktop, Cursor, etc.) ──────────────────────────
-
-@app.post("/mcp")
-async def mcp_jsonrpc(body: dict):
-    """
-    MCP protocol over HTTP POST (JSON-RPC 2.0).
-    Claude Desktop, Cursor, and any MCP-compatible agent can connect here.
-    """
-    method = body.get("method")
-    req_id = body.get("id")
-
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0", "id": req_id,
-            "result": {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "agenttrust-bridge", "version": "1.0.0"},
-            },
-        }
-
-    if method == "tools/list":
-        enabled = integrations.all_enabled_tools()
-        tools = []
-        for _, t in enabled:
-            props = {}
-            required = []
-            for p in t.params:
-                props[p.name] = {"type": p.type or "string",
-                                 "description": p.description or p.name}
-                if p.required:
-                    required.append(p.name)
-            tools.append({
-                "name": t.name,
-                "description": t.description or "",
-                "inputSchema": {
-                    "type": "object",
-                    "properties": props,
-                    "required": required,
-                },
-            })
-        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": tools}}
-
-    if method == "tools/call":
-        params = body.get("params", {})
-        tool_name = params.get("name")
-        arguments = params.get("arguments", {})
-
-        result = await _execute_tool_by_name(tool_name, arguments)
-        content = json.dumps(result.get("data") or {"error": result.get("error")}, default=str)
-
-        return {
-            "jsonrpc": "2.0", "id": req_id,
-            "result": {
-                "content": [{"type": "text", "text": content}],
-                "isError": not result.get("success", True),
-            },
-        }
-
-    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}}
+# MCP is handled by mcp_server.py router (registered above via app.include_router)
 
 
 # ── Execute (called by AgentTrust cloud via tunnel fallback) ──────────────────
