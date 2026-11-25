@@ -2,14 +2,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import service as audit_service
 from app.auth.dependencies import UserContext
-from app.config import settings
 from app.db.models import AgentRun
+from app.llm.providers import get_chat_model
 from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 from app.rag.retrieval import RetrievedChunk, retrieve
 
@@ -36,13 +35,6 @@ class AgentState:
         "created", "running", "awaiting_approval", "executing", "completed", "failed"
     ] = "created"
     error: str = ""
-
-
-llm = ChatOpenAI(
-    model=settings.openai_llm_model,
-    api_key=settings.openai_api_key,
-    temperature=0,
-)
 
 
 async def _node_retrieve(state: AgentState) -> AgentState:
@@ -84,7 +76,7 @@ Question: {state.request}
 
 Answer:"""
 
-    response = await llm.ainvoke(prompt)
+    response = await get_chat_model().ainvoke(prompt)
     state.answer = response.content
 
     state.citations = [

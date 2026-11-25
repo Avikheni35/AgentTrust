@@ -32,17 +32,14 @@ _CATEGORY_KEYWORDS = {
 
 
 def _make_auth_headers() -> dict:
+    """Headers for fetching the OpenAPI spec — only static tokens, no JWT (spec is usually public)."""
     t = settings.api_auth_type
-    if t == "api_key":
+    if t == "api_key" and settings.api_key:
         return {settings.api_key_header: settings.api_key}
-    if t in ("bearer", "jwt_login"):
+    if t == "bearer" and settings.api_bearer_token:
         return {"Authorization": f"Bearer {settings.api_bearer_token}"}
-    if t == "basic":
-        import base64
-        creds = base64.b64encode(
-            f"{settings.api_username}:{settings.api_password}".encode()
-        ).decode()
-        return {"Authorization": f"Basic {creds}"}
+    # jwt_login: skip — JWT obtained lazily per request; spec endpoint is public
+    # basic: skip for spec fetch — spec is usually public
     return {}
 
 
@@ -102,15 +99,38 @@ def _extract_params(detail: dict) -> list[ToolParam]:
     return params
 
 
+def _is_full_url(url: str) -> bool:
+    """True if the URL includes a path (not just scheme://host[:port])."""
+    from urllib.parse import urlparse
+    p = urlparse(url)
+    return bool(p.path and p.path not in ("", "/"))
+
+
 async def fetch_spec(base_url: str | None = None) -> dict | None:
-    base = (base_url or settings.api_url).rstrip("/")
-    if not base:
+    url = (base_url or settings.api_url).rstrip("/")
+    if not url:
         return None
     headers = _make_auth_headers()
     async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
+        # If a full URL with path is given, fetch it directly first
+        if _is_full_url(url):
+            try:
+                resp = await client.get(url, headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "paths" in data or "openapi" in data or "swagger" in data:
+                        return data
+            except Exception:
+                pass
+            # If direct fetch failed, strip path and probe common paths
+            from urllib.parse import urlparse
+            p = urlparse(url)
+            url = f"{p.scheme}://{p.netloc}"
+
+        # Probe common spec paths from the base URL
         for path in _SPEC_PATHS:
             try:
-                resp = await client.get(f"{base}{path}", headers=headers)
+                resp = await client.get(f"{url}{path}", headers=headers)
                 if resp.status_code == 200:
                     data = resp.json()
                     if "paths" in data or "openapi" in data or "swagger" in data:

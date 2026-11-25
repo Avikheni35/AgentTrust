@@ -1,11 +1,13 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-import httpx
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jose import JWTError, jwt
+from jose import JWTError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.auth.jwt_service import decode_token
+from app.auth.user_verification import verify_user
+from app.db.database import get_db
 
 bearer_scheme = HTTPBearer()
 
@@ -18,50 +20,46 @@ class UserContext:
     roles: list[str]
     department: str | None
     region: str | None
+    erp_employee: dict | None = field(default=None)
 
 
-async def _get_keycloak_public_key() -> str:
-    url = f"{settings.keycloak_url}/realms/{settings.keycloak_realm}"
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(url, timeout=10)
-        resp.raise_for_status()
-        return resp.json()["public_key"]
-
-
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
-) -> UserContext:
-    token = credentials.credentials
-    try:
-        public_key = await _get_keycloak_public_key()
-        pem = f"-----BEGIN PUBLIC KEY-----\n{public_key}\n-----END PUBLIC KEY-----"
-        payload = jwt.decode(
-            token,
-            pem,
-            algorithms=["RS256"],
-            options={"verify_aud": False},
-        )
-    except JWTError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid token: {exc}",
-        )
-
+async def _build_user_context(payload: dict, db: AsyncSession) -> UserContext:
     tenant_id = payload.get("tenant_id") or "default"
-    roles = payload.get("realm_access", {}).get("roles", [])
+    roles = payload.get("roles") or []
+    email = payload.get("email", "")
+
+    allowed, reason = await verify_user(email, tenant_id, db)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied: {reason}",
+        )
 
     return UserContext(
         user_id=payload["sub"],
         tenant_id=tenant_id,
-        email=payload.get("email", ""),
+        email=email,
         roles=roles,
         department=payload.get("department"),
         region=payload.get("region"),
     )
 
 
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> UserContext:
+    try:
+        payload = decode_token(credentials.credentials)
+    except JWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid token: {exc}",
+        )
+    return await _build_user_context(payload, db)
+
+
 def require_role(*required_roles: str):
-    """Dependency factory — raises 403 if user lacks all required roles."""
     async def check(user: UserContext = Depends(get_current_user)) -> UserContext:
         if not any(r in user.roles for r in required_roles):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Insufficient role")
@@ -69,27 +67,13 @@ def require_role(*required_roles: str):
     return check
 
 
-async def _validate_token(token: str) -> UserContext:
-    """Validate a raw JWT token string — used by WebSocket and MCP endpoints."""
+async def _validate_token(token: str, db: AsyncSession) -> UserContext:
     try:
-        public_key = await _get_keycloak_public_key()
-        pem = f"-----BEGIN PUBLIC KEY-----\n{public_key}\n-----END PUBLIC KEY-----"
-        payload = jwt.decode(token, pem, algorithms=["RS256"], options={"verify_aud": False})
+        payload = decode_token(token)
     except JWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {exc}")
-
-    tenant_id = payload.get("tenant_id") or "default"
-    roles = payload.get("realm_access", {}).get("roles", [])
-    return UserContext(
-        user_id=payload["sub"],
-        tenant_id=tenant_id,
-        email=payload.get("email", ""),
-        roles=roles,
-        department=payload.get("department"),
-        region=payload.get("region"),
-    )
+    return await _build_user_context(payload, db)
 
 
-async def get_current_user_ws(token: str) -> UserContext:
-    """WebSocket dependency — token passed as query param."""
-    return await _validate_token(token)
+async def get_current_user_ws(token: str, db: AsyncSession) -> UserContext:
+    return await _validate_token(token, db)

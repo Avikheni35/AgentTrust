@@ -1,3 +1,66 @@
+export interface AuthProvider {
+  id: string;
+  name: string;
+  provider_type: "credential_delegation" | "oidc";
+  is_active: boolean;
+  priority: number;
+  domain_filter: string[];
+  // credential_delegation
+  login_url: string | null;
+  username_field: string;
+  password_field: string;
+  extra_body: Record<string, unknown>;
+  request_headers: Record<string, string>;
+  success_http_codes: number[];
+  // oidc
+  issuer_url: string | null;
+  client_id: string | null;
+  client_secret: string | null;
+  scopes: string[];
+  extra_params: Record<string, string>;
+  // claim mapping
+  email_claim: string;
+  roles_claim: string | null;
+  department_claim: string | null;
+  role_mapping: Record<string, string>;
+  default_roles: string[];
+  // computed
+  callback_url: string | null;
+  created_at: string | null;
+}
+
+export interface AuthAdapter {
+  id: string;
+  name: string;
+  is_active: boolean;
+  login_url: string;
+  username_field: string;
+  password_field: string;
+  extra_body: Record<string, unknown>;
+  request_headers: Record<string, string>;
+  success_http_codes: number[];
+  email_response_field: string;
+  roles_response_field: string | null;
+  department_response_field: string | null;
+  default_roles: string[];
+  created_at: string | null;
+}
+
+export interface IdentityProvider {
+  id: string;
+  name: string;
+  is_active: boolean;
+  check_url: string;
+  http_method: string;
+  request_headers: Record<string, string>;
+  request_body: Record<string, unknown>;
+  success_http_codes: number[];
+  active_field: string | null;
+  active_value: string | null;
+  fail_open: boolean;
+  created_at: string | null;
+}
+
 export interface Citation {
   id: number;
   source_system: string;
@@ -40,7 +103,7 @@ export interface AgentRun {
 
 export interface ApprovalTask {
   id: string;
-  run_id: string;
+  run_id: string | null;
   approver_role: string;
   proposed_action: Record<string, unknown>;
   evidence: unknown[];
@@ -93,7 +156,7 @@ export interface Connector {
 }
 
 export interface PolicyCondition {
-  source: "action_data" | "user";
+  source: "action_data" | "user" | "time";
   field: string;
   operator: string;
   value: string | number | string[];
@@ -133,6 +196,18 @@ export interface DiscoveredGroup {
   endpoints: string[];
   suggested_name_field: string;
   suggested_content_fields: string[];
+}
+
+export interface BridgeTool {
+  name: string;
+  description: string;
+  method: string;
+  path: string;
+  category: string;
+  sensitivity: string;
+  enabled: boolean;
+  is_write: boolean;
+  params?: { name: string; location: string; type: string; required: boolean; description: string }[];
 }
 
 export interface AuditEvent {

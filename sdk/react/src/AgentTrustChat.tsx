@@ -1,7 +1,6 @@
-import Keycloak from "keycloak-js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ApprovalTask, ChatMessage, Citation } from "./types";
-import { listMyRequestsApi, queryApi } from "./api";
+import { listMyRequestsApi, loginApi, queryApi } from "./api";
 
 function injectStyles() {
   if (typeof document === "undefined") return;
@@ -24,12 +23,13 @@ function injectStyles() {
 export interface AgentTrustChatProps {
   /** Base URL of AgentTrust instance, e.g. "http://localhost:3000" */
   apiUrl: string;
-  /** Keycloak server URL, e.g. "http://localhost:8080" */
-  keycloakUrl: string;
-  /** Keycloak realm (default: "agenttrust") */
-  realm?: string;
-  /** Keycloak client ID (default: "agenttrust-frontend") */
-  clientId?: string;
+  /**
+   * Pre-obtained AgentTrust JWT.
+   * When provided, the SDK skips its built-in login form and uses this token
+   * directly — useful when the host app already handles authentication.
+   * When omitted, the SDK renders an email/password login form.
+   */
+  token?: string;
   /** Chat panel title */
   title?: string;
   /** Input placeholder */
@@ -48,6 +48,11 @@ export interface AgentTrustChatProps {
   maxSources?: number;
   /** Custom example questions shown on the empty state */
   exampleQuestions?: string[];
+  /**
+   * Called when the user clicks "Sign out" in SDK-managed auth mode.
+   * Omit if you manage auth externally via the `token` prop.
+   */
+  onLogout?: () => void;
 }
 
 const uid = () =>
@@ -57,9 +62,7 @@ const uid = () =>
 
 export function AgentTrustChat({
   apiUrl,
-  keycloakUrl,
-  realm = "agenttrust",
-  clientId = "agenttrust-frontend",
+  token: externalToken,
   title = "AI Assistant",
   placeholder = "Ask a question across your systems…",
   height = "600px",
@@ -69,63 +72,52 @@ export function AgentTrustChat({
   departments,
   maxSources,
   exampleQuestions,
+  onLogout,
 }: AgentTrustChatProps) {
   useEffect(() => { injectStyles(); }, []);
 
   // ── auth ──────────────────────────────────────────────────────────────────
-  const [token, setToken] = useState<string | null>(null);
+  // Caller can supply a token directly (host app manages auth) or the SDK
+  // shows its own login form and manages a session-scoped token in state.
+  const [internalToken, setInternalToken] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const kcRef = useRef<Keycloak | null>(null);
-  const initDone = useRef(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginLoading, setLoginLoading] = useState(false);
 
-  // Capture config in refs so the one-time effect can read them without lint deps
-  const apiUrlRef = useRef(apiUrl);
-  const keycloakUrlRef = useRef(keycloakUrl);
-  const realmRef = useRef(realm);
-  const clientIdRef = useRef(clientId);
-  const sourceSystemsRef = useRef(sourceSystems);
-  const departmentsRef = useRef(departments);
-  const maxSourcesRef = useRef(maxSources);
+  const token = externalToken ?? internalToken;
 
+  const handleLogin = useCallback(async (email: string, password: string) => {
+    setLoginLoading(true);
+    setLoginError(null);
+    try {
+      const data = await loginApi(apiUrl, email, password);
+      setInternalToken(data.access_token);
+      setUserEmail(data.email);
+    } catch (err: unknown) {
+      setLoginError(err instanceof Error ? err.message : "Login failed");
+    } finally {
+      setLoginLoading(false);
+    }
+  }, [apiUrl]);
+
+  const handleLogout = useCallback(() => {
+    setInternalToken(null);
+    setUserEmail(null);
+    setMessages([]);
+    setActiveCitations(null);
+    onLogout?.();
+  }, [onLogout]);
+
+  // Keep userEmail in sync when caller passes a token directly
   useEffect(() => {
-    if (initDone.current) return;
-    initDone.current = true;
-
-    const kc = new Keycloak({
-      url: keycloakUrlRef.current,
-      realm: realmRef.current,
-      clientId: clientIdRef.current,
-    });
-    kcRef.current = kc;
-
-    kc.init({ onLoad: "check-sso", checkLoginIframe: false, silentCheckSsoFallback: false })
-      .then((auth) => {
-        if (auth && kc.token) {
-          setToken(kc.token);
-          setUserEmail(kc.tokenParsed?.email ?? null);
-        } else {
-          kc.login();
-        }
-        setAuthReady(true);
-      })
-      .catch(() => {
-        setAuthError("Could not connect to authentication server.");
-        setAuthReady(true);
-      });
-
-    const timer = setInterval(async () => {
+    if (externalToken && !userEmail) {
       try {
-        const refreshed = await kc.updateToken(60);
-        if (refreshed && kc.token) setToken(kc.token);
-      } catch {
-        // token refresh failed — kc will redirect to login
-      }
-    }, 30_000);
-
-    return () => clearInterval(timer);
-  }, []); // intentionally empty — Keycloak config must not change after mount
+        const b64 = externalToken.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        const payload = JSON.parse(atob(b64)) as Record<string, unknown>;
+        setUserEmail((payload.email as string) ?? null);
+      } catch { /* ignore malformed token */ }
+    }
+  }, [externalToken, userEmail]);
 
   // ── chat state ────────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -134,6 +126,11 @@ export function AgentTrustChat({
   const [activeCitations, setActiveCitations] = useState<Citation[] | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalTask[]>([]);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const apiUrlRef = useRef(apiUrl);
+  const sourceSystemsRef = useRef(sourceSystems);
+  const departmentsRef = useRef(departments);
+  const maxSourcesRef = useRef(maxSources);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -220,30 +217,13 @@ export function AgentTrustChat({
     borderTopColor: "transparent",
   };
 
-  if (!authReady) {
+  if (!token) {
     return (
-      <div
-        className={className}
-        style={{ ...rootStyle, flexDirection: "column", alignItems: "center", justifyContent: "center", background: "#0f172a" }}
-      >
-        <div className="at-spin" style={{ ...spinDot, width: 36, height: 36 }} />
-        <p style={{ color: "#94a3b8", marginTop: 12, fontSize: 13 }}>Connecting to AgentTrust…</p>
+      <div className={className} style={{ ...rootStyle, flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+        <LoginForm onLogin={handleLogin} loading={loginLoading} error={loginError} title={title} />
       </div>
     );
   }
-
-  if (authError) {
-    return (
-      <div
-        className={className}
-        style={{ ...rootStyle, flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24 }}
-      >
-        <p style={{ color: "#ef4444", textAlign: "center", maxWidth: 300 }}>{authError}</p>
-      </div>
-    );
-  }
-
-  if (!token) return null; // redirecting to Keycloak login
 
   return (
     <div className={className} style={rootStyle}>
@@ -265,13 +245,16 @@ export function AgentTrustChat({
                 Clear
               </button>
             )}
-            <button
-              className="at-btn"
-              onClick={() => kcRef.current?.logout()}
-              style={{ fontSize: 12, color: "#9ca3af", background: "none", padding: "2px 8px", borderRadius: 4 }}
-            >
-              Sign out
-            </button>
+            {/* Show sign-out only in SDK-managed auth mode */}
+            {!externalToken && (
+              <button
+                className="at-btn"
+                onClick={handleLogout}
+                style={{ fontSize: 12, color: "#9ca3af", background: "none", padding: "2px 8px", borderRadius: 4 }}
+              >
+                Sign out
+              </button>
+            )}
           </div>
         </div>
 
@@ -382,6 +365,70 @@ export function AgentTrustChat({
   );
 }
 
+// ── Login form (SDK-managed auth mode) ─────────────────────────────────────
+
+function LoginForm({
+  onLogin,
+  loading,
+  error,
+  title,
+}: {
+  onLogin: (email: string, password: string) => void;
+  loading: boolean;
+  error: string | null;
+  title: string;
+}) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+
+  return (
+    <form
+      onSubmit={(e) => { e.preventDefault(); if (email && password) onLogin(email, password); }}
+      style={{ width: "100%", maxWidth: 340, padding: 32 }}
+    >
+      <div style={{ textAlign: "center", marginBottom: 24 }}>
+        <div style={{ width: 44, height: 44, borderRadius: "50%", background: "#eff6ff", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 10px" }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+          </svg>
+        </div>
+        <div style={{ fontWeight: 600, fontSize: 16 }}>{title}</div>
+        <div style={{ fontSize: 12, color: "#6b7280", marginTop: 4 }}>Sign in to continue</div>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <input
+          className="at-input"
+          type="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          placeholder="Email"
+          required
+          style={{ border: "1px solid #d1d5db", borderRadius: 8, padding: "9px 14px", fontSize: 14, width: "100%", boxSizing: "border-box" }}
+        />
+        <input
+          className="at-input"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="Password"
+          required
+          style={{ border: "1px solid #d1d5db", borderRadius: 8, padding: "9px 14px", fontSize: 14, width: "100%", boxSizing: "border-box" }}
+        />
+        {error && <p style={{ fontSize: 12, color: "#ef4444", margin: 0 }}>{error}</p>}
+        <button
+          type="submit"
+          className="at-btn"
+          disabled={loading || !email || !password}
+          style={{ background: "#2563eb", color: "#fff", borderRadius: 8, padding: "10px", fontSize: 14, fontWeight: 500, width: "100%" }}
+        >
+          {loading ? "Signing in…" : "Sign in"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
 // ── Sub-components ─────────────────────────────────────────────────────────
 
 function EmptyState({ onExampleClick, exampleQuestions }: { onExampleClick: (q: string) => void; exampleQuestions?: string[] }) {
@@ -489,7 +536,7 @@ function MessageBubble({
                 onClick={onRetry}
                 style={{ background: "#d97706", color: "#fff", fontSize: 12, padding: "5px 12px", borderRadius: 6, display: "inline-flex", alignItems: "center", gap: 5 }}
               >
-                ↻ Retry after approval
+                &#8635; Retry after approval
               </button>
             </div>
           )}
@@ -520,7 +567,7 @@ function MessageBubble({
           )}
           {!!message.tool_calls_made?.length && (
             <span style={{ fontSize: 11, color: "#7c3aed", background: "#f5f3ff", borderRadius: 4, padding: "1px 6px" }}>
-              ⚡ {message.tool_calls_made.join(", ")}
+              &#9889; {message.tool_calls_made.join(", ")}
             </span>
           )}
           {!!message.latency_ms && (

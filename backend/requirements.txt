@@ -11,6 +11,7 @@ pgvector==0.3.6
 
 # Auth
 python-jose[cryptography]==3.3.0
+bcrypt==4.2.1
 httpx==0.28.0
 
 # AI / LLM
@@ -19,6 +20,9 @@ langchain==0.3.9
 langchain-openai==0.2.11
 langchain-community==0.3.9
 langgraph==0.2.56
+# Optional LLM providers — uncomment as needed:
+# langchain-anthropic>=0.3.0   # for LLM_PROVIDER=anthropic
+# langchain-ollama>=0.2.0      # for LLM_PROVIDER=ollama
 
 # Document processing
 pypdf==5.1.0
@@ -41,6 +45,17 @@ pydantic==2.10.3
 pydantic-settings==2.6.1
 python-dotenv==1.0.1
 
+# Rate limiting
+slowapi==0.1.9
+
+# SAML SSO
+pysaml2==7.5.0
+
 # Utilities
 tenacity==9.0.0
 structlog==24.4.0
+
+# Tests (dev only)
+pytest==8.3.4
+pytest-asyncio==0.24.0
+aiosqlite==0.20.0

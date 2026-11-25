@@ -1,5 +1,23 @@
 import type { ApprovalTask, QueryResponse } from "./types";
 
+export async function loginApi(
+  apiUrl: string,
+  email: string,
+  password: string
+): Promise<{ access_token: string; email: string; roles: string[]; tenant_id: string }> {
+  const base = apiUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(err.detail ?? `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<{ access_token: string; email: string; roles: string[]; tenant_id: string }>;
+}
+
 export async function queryApi(
   token: string,
   apiUrl: string,

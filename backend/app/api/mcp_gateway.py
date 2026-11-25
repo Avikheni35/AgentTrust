@@ -74,7 +74,9 @@ async def mcp_endpoint(
     token = authorization.replace("Bearer ", "").strip()
     try:
         from app.auth.dependencies import _validate_token
-        user = await _validate_token(token)
+        from app.db.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            user = await _validate_token(token, db)
     except Exception:
         return _rpc_error(body.get("id"), -32600, "Unauthorized")
 

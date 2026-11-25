@@ -6,7 +6,7 @@ Most companies already use ERP, CRM, email, document management, ticketing, anal
 
 AI can reduce this manual work, but current AI tools mostly answer questions or retrieve documents. They do not safely understand business context, enforce company-specific permissions, coordinate actions across systems, or provide a complete audit trail for business decisions.
 
-**AgentTrust** is a proposed multi-tenant SaaS platform that acts as a secure control layer between employees, AI agents, and enterprise systems. It connects existing systems through APIs and MCP servers, applies identity and permission controls, provides permission-aware RAG search, enforces business policies, requires human approval for high-risk actions, and creates an audit-ready decision record for every AI-driven workflow.
+**AgentTrust** is a self-hosted enterprise software platform that acts as a secure control layer between employees, AI agents, and enterprise systems. It runs entirely within a company's own infrastructure — no data leaves the organization. It connects existing systems through APIs and MCP servers, applies identity and permission controls, provides permission-aware RAG search, enforces business policies, requires human approval for high-risk actions, and creates an audit-ready decision record for every AI-driven workflow.
 
 The product does not replace ERP, CRM, email, document management, or data-warehouse systems. It makes them safely usable by AI agents and employees through one governed interface.
 
@@ -140,7 +140,7 @@ AgentTrust aims to:
 5. Enforce company-specific business rules and approval requirements.
 6. Prevent unauthorized access, data leakage, and excessive agent permissions.
 7. Provide a complete, exportable audit trail for every AI interaction and action.
-8. Support multi-tenant SaaS deployment with enterprise security and compliance controls.
+8. Support self-hosted deployment within any company's own infrastructure, with no dependency on external cloud services.
 9. Enable fast implementation through prebuilt connectors and low-code workflow configuration.
 10. Expand from one workflow to many business functions over time.
 
@@ -592,15 +592,16 @@ The platform provides:
 
 | Requirement | Description |
 |---|---|
-| Multi-tenancy | Support multiple customers with logical isolation |
+| Single-tenant isolation | One deployment per company; all data stays within their infrastructure |
 | Scalability | Support growing numbers of users, agents, workflows, and API calls |
-| Availability | Target 99.9% availability for production SaaS |
+| Availability | High availability via Docker Compose (single node) or Kubernetes (multi-node) |
 | Performance | Low-latency search and workflow execution |
 | Observability | Logs, metrics, traces, alerts, and dashboards |
-| Deployment | Cloud-native, containerized deployment |
-| Data residency | EU/Germany hosting options |
+| Deployment | Self-hosted via Docker Compose or Kubernetes; no cloud provider dependency |
+| Data residency | Data never leaves the company's own environment by design |
 | Extensibility | Custom connectors, APIs, MCP tools, and workflow templates |
 | API-first design | All platform capabilities available through secure APIs |
+| Upgrade path | Versioned DB migrations; companies upgrade on their own schedule |
 
 ### 8.2 Recommended technology stack
 
@@ -898,7 +899,8 @@ Expand into:
 - Advanced agent evaluation.
 - Autonomous action support with strict guardrails.
 - Partner connector ecosystem.
-- On-premises or private-cloud deployment.
+- Air-gapped deployment support (fully offline, self-hosted LLM integration).
+- Managed control plane (optional SaaS layer for license management, update delivery, and usage analytics — data plane stays self-hosted).
 - Advanced analytics and benchmarking.
 - Marketplace for policy templates.
 - Multi-language support.
@@ -909,24 +911,25 @@ Expand into:
 
 ### 13.1 Pricing model
 
-Use a hybrid pricing model:
+AgentTrust is sold as self-hosted enterprise software with a license-based model:
 
 | Pricing component | Description |
 |---|---|
-| Platform fee | Monthly or annual subscription based on company size |
-| Seat-based pricing | Charged per active employee or approver |
-| Connector pricing | Charged per premium connector or integration |
-| Usage-based pricing | Charged per AI request, workflow run, or action |
-| Enterprise add-ons | Dedicated hosting, advanced compliance, custom connectors, and support |
+| Annual license | Charged per deployment (company), tiered by number of active users |
+| Connector add-ons | Additional license fee per premium prebuilt connector |
+| Support tier | Standard (community), Professional (SLA + updates), Enterprise (dedicated) |
+| Professional services | Paid onboarding, connector development, workflow configuration |
+
+A future hybrid option — self-hosted data plane with a managed control plane for license management, update delivery, and usage analytics — is planned but not in scope for the initial release.
 
 ### 13.2 Example packages
 
 | Package | Target customer | Includes |
 |---|---|---|
-| Starter | Small and mid-sized companies | Core RAG, one connector, basic policies, audit logs |
-| Business | Growing companies | Multiple connectors, workflows, approvals, RBAC, observability |
-| Enterprise | Large and regulated companies | SSO, SCIM, BYOK, EU residency, custom connectors, advanced audit, SLA |
-| Regulated | Banks, insurers, public sector | Dedicated environment, enhanced compliance, private deployment options |
+| Community | Teams evaluating or small deployments | Core RAG, one connector, basic policies, audit logs; free, community support |
+| Professional | Growing companies | Multiple connectors, workflows, approvals, RBAC, observability; annual license |
+| Enterprise | Large and regulated companies | SSO, SCIM, BYOK, custom connectors, advanced audit, priority SLA; annual license |
+| Regulated | Banks, insurers, public sector | Air-gapped deployment option, enhanced compliance documentation, dedicated support |
 
 ---
 

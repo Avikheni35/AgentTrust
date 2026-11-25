@@ -229,10 +229,12 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [specUrl, setSpecUrl] = useState("");
   const [authType, setAuthType] = useState("api_key");
   const [authConfigRaw, setAuthConfigRaw] = useState("{}");
   const [authConfigError, setAuthConfigError] = useState(false);
@@ -242,6 +244,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
     getConnector(token, connectorId).then((c) => {
       setName(c.name);
       setBaseUrl(c.base_url);
+      setSpecUrl((c as unknown as Record<string, unknown>).spec_url as string ?? "");
       setAuthType(c.auth_type);
       setAuthConfigRaw(JSON.stringify((c as unknown as Record<string, unknown>).auth_config ?? {}, null, 2));
       setGroups((c.endpoint_groups ?? []).map((g) => ({
@@ -264,6 +267,33 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
     setGroups((p) => p.filter((_, i) => i !== idx));
   }
 
+  async function handleRediscover() {
+    setDiscovering(true);
+    setError(null);
+    try {
+      let parsedConfig: Record<string, unknown> = {};
+      try { parsedConfig = JSON.parse(authConfigRaw); } catch { /* use empty */ }
+      const res = await discoverConnector(token, baseUrl, authType, parsedConfig as Record<string, string>, specUrl || undefined) as {
+        spec_found: boolean; groups: { name: string; category: string; endpoints: unknown[]; suggested_name_field?: string }[];
+      };
+      if (!res.spec_found || res.groups.length === 0) {
+        setError("No endpoints discovered. Check base URL and spec URL.");
+        return;
+      }
+      setGroups(res.groups.map((g) => ({
+        name: g.name,
+        category: g.category,
+        enabled: true,
+        sensitivity: "internal",
+        paths: g.endpoints.map((e) => typeof e === "string" ? e : (e as Record<string,string>).path).filter(Boolean).join("\n"),
+      })));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Discovery failed");
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
   async function handleSave() {
     setSaving(true);
     setError(null);
@@ -283,7 +313,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
           content_fields: ["name", "description", "amount", "status"],
         })),
       }));
-      await updateConnector(token, connectorId, { name, base_url: baseUrl, auth_type: authType, auth_config: parsedConfig, endpoint_groups });
+      await updateConnector(token, connectorId, { name, base_url: baseUrl, spec_url: specUrl || undefined, auth_type: authType, auth_config: parsedConfig, endpoint_groups });
       onSaved();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -329,6 +359,12 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
                 <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
               </div>
+              <div>
+                <label className="block text-xs font-medium text-gray-500 mb-1">Spec URL <span className="text-gray-400 font-normal">(OpenAPI JSON)</span></label>
+                <input value={specUrl} onChange={(e) => setSpecUrl(e.target.value)}
+                  placeholder="https://erp.company.com/api-docs.json"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500" />
+              </div>
 
               {/* Auth config — editable as raw JSON string */}
               <div>
@@ -357,7 +393,13 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Endpoint groups</label>
-                  <button onClick={addGroup} className="text-xs text-blue-600 hover:underline">+ Add group</button>
+                  <div className="flex items-center gap-3">
+                    <button onClick={handleRediscover} disabled={discovering || !baseUrl}
+                      className="text-xs text-purple-600 hover:underline disabled:opacity-50">
+                      {discovering ? "Discovering…" : "Re-discover from spec"}
+                    </button>
+                    <button onClick={addGroup} className="text-xs text-blue-600 hover:underline">+ Add group</button>
+                  </div>
                 </div>
                 <div className="space-y-3">
                   {groups.map((g, idx) => (
@@ -430,7 +472,7 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
     setError(null);
     setDiscovering(true);
     try {
-      const res = await discoverConnector(token, baseUrl, authType, authConfig) as {
+      const res = await discoverConnector(token, baseUrl, authType, authConfig, specUrl) as {
         spec_found: boolean; spec_url?: string; groups: DiscoveredGroup[]; message?: string;
       };
       setSpecFound(res.spec_found);
@@ -530,6 +572,18 @@ function AddConnectorWizard({ token, onClose, onCreated }: {
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
               placeholder="https://erp.yourcompany.com/api/v1"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-gray-500 mb-1">
+              Spec URL <span className="text-gray-400 font-normal">(OpenAPI JSON — optional, overrides auto-discovery)</span>
+            </label>
+            <input
+              value={specUrl ?? ""}
+              onChange={(e) => setSpecUrl(e.target.value || null)}
+              placeholder="https://erp.yourcompany.com/api-docs.json"
               className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
             />
           </div>

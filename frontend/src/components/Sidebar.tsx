@@ -2,25 +2,33 @@
 
 import clsx from "clsx";
 import {
+  BarChart2,
   ClipboardList,
   FileText,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   MessageSquare,
-  ShieldCheck,
   ShieldAlert,
+  ShieldCheck,
   ShieldOff,
   Unplug,
+  UserCheck,
+  Wrench,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/lib/auth";
 
 const nav = [
+  { href: "/dashboard",  label: "Dashboard",   icon: BarChart2 },
   { href: "/chat",       label: "Ask AI",      icon: MessageSquare },
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
   { href: "/connectors", label: "Connectors",  icon: Unplug },
+  { href: "/tools",      label: "Bridge Tools", icon: Wrench },
+  { href: "/identity-providers", label: "Identity",     icon: UserCheck },
+  { href: "/authentication",     label: "Authentication", icon: KeyRound },
   { href: "/policies",        label: "Policies",       icon: ShieldAlert },
   { href: "/access-control", label: "Access Control", icon: ShieldOff },
   { href: "/audit",           label: "Audit Log",      icon: LayoutDashboard },
@@ -40,6 +48,9 @@ export function Sidebar() {
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
     if (href === "/connectors") return canConnectors;
+    if (href === "/tools") return canConnectors;
+    if (href === "/identity-providers") return canPolicies;
+    if (href === "/authentication") return canPolicies;
     if (href === "/policies") return canPolicies;
     if (href === "/access-control") return canPolicies;
     return true;

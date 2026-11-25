@@ -1,14 +1,11 @@
 from dataclasses import dataclass
 
-from openai import AsyncOpenAI
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import UserContext
-from app.config import settings
 from app.db.models import Document, DocumentChunk
-
-openai_client = AsyncOpenAI(api_key=settings.openai_api_key)
+from app.llm.providers import embed_text
 
 SENSITIVITY_RANK = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
@@ -25,12 +22,7 @@ class RetrievedChunk:
 
 
 async def embed_query(query: str) -> list[float]:
-    response = await openai_client.embeddings.create(
-        model=settings.openai_embedding_model,
-        input=query,
-        dimensions=settings.openai_embedding_dimensions,
-    )
-    return response.data[0].embedding
+    return await embed_text(query)
 
 
 def _user_can_access_chunk(chunk: DocumentChunk, user: UserContext) -> bool:

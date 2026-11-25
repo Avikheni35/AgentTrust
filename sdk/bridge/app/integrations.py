@@ -20,6 +20,7 @@ class AuthConfig:
     password: str = ""
     login_path: str = "/api/auth/login"
     token_field: str = "accessToken"
+    login_extra: dict = field(default_factory=dict)  # extra fields sent in login body (e.g. tenantCode)
 
 
 @dataclass
@@ -74,9 +75,9 @@ def get(integration_id: str) -> Integration | None:
     return _integrations.get(integration_id)
 
 
-def add(name: str, url: str, auth: AuthConfig, spec_url: str = "") -> Integration:
+def add(name: str, url: str, auth: AuthConfig, spec_url: str = "", integration_id: str = "") -> Integration:
     intg = Integration(
-        id=str(uuid.uuid4())[:8],
+        id=integration_id or str(uuid.uuid4())[:8],
         name=name,
         url=url,
         auth=auth,

@@ -32,3 +32,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Build artifacts / local exports
+*.tgz
+*.pdf
+config-backup/

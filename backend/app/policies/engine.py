@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
@@ -66,6 +67,14 @@ def _policy_matches(policy: Policy, action: str, action_data: dict, user: UserCo
                 "role": user.roles,
                 "department": user.department,
                 "region": user.region,
+            }
+        elif source == "time":
+            now = datetime.now(timezone.utc)
+            data = {
+                "hour": now.hour,
+                "day_of_week": now.weekday(),  # 0=Monday, 6=Sunday
+                "is_business_hours": 8 <= now.hour < 18 and now.weekday() < 5,
+                "is_weekend": now.weekday() >= 5,
             }
         else:
             data = action_data

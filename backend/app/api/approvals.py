@@ -10,6 +10,9 @@ from app.audit import service as audit_service
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
 from app.db.models import ApprovalTask
+from app.db.models import User
+from app.notifications.email import notify_approval_decided_email
+from app.notifications.webhook import notify_approval_decided
 
 router = APIRouter(prefix="/approvals", tags=["Approvals"])
 
@@ -161,4 +164,27 @@ async def decide(
         },
     )
     await db.commit()
+    await notify_approval_decided(
+        task_id=task_id,
+        tenant_id=user.tenant_id,
+        decision=body.decision,
+        decided_by=user.email,
+        requested_by=task.requested_by,
+        comment=body.comment,
+    )
+    # Email the original requester
+    requester_res = await db.execute(
+        select(User).where(User.email == task.requested_by, User.tenant_id == user.tenant_id)
+    )
+    requester = requester_res.scalar_one_or_none()
+    if requester:
+        action_label = task.proposed_action.get("type", "agent action") if isinstance(task.proposed_action, dict) else str(task.proposed_action)
+        await notify_approval_decided_email(
+            to_email=requester.email,
+            task_id=task_id,
+            proposed_action=action_label,
+            decision=decision,
+            decided_by=user.email,
+            comment=body.comment,
+        )
     return {"task_id": task_id, "decision": body.decision, "status": "decided"}

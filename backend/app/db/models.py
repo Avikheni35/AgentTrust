@@ -47,7 +47,7 @@ class User(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
     email: Mapped[str] = mapped_column(String(255), nullable=False)
-    keycloak_id: Mapped[str] = mapped_column(String(36), unique=True, nullable=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=True)
     roles: Mapped[list] = mapped_column(JSON, default=list)
     department: Mapped[str] = mapped_column(String(100), nullable=True)
     region: Mapped[str] = mapped_column(String(50), nullable=True)
@@ -185,7 +185,7 @@ class ApprovalTask(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
     tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    run_id: Mapped[str] = mapped_column(String(36), ForeignKey("agent_runs.id"), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("agent_runs.id"), nullable=True)
     policy_id: Mapped[str] = mapped_column(String(36), nullable=True)
     approver_role: Mapped[str] = mapped_column(String(100), nullable=False)
     proposed_action: Mapped[dict] = mapped_column(JSON, nullable=False)
@@ -221,6 +221,158 @@ class AuditEvent(Base):
     def compute_hash(self) -> str:
         data = f"{self.id}{self.tenant_id}{self.event_type}{self.created_at}{self.previous_hash}"
         return hashlib.sha256(data.encode()).hexdigest()
+
+
+# ── AuthProvider (Universal) ──────────────────────────────────────────────────
+
+class AuthProvider(Base):
+    """
+    Universal authentication provider.
+
+    provider_type:
+      "local"                — email/password stored in AgentTrust (always tried first)
+      "credential_delegation"— forward credentials to external login endpoint (ERP, HR, etc.)
+      "oidc"                 — OAuth2 / OIDC redirect flow (Azure AD, Okta, Google, Auth0, etc.)
+
+    domain_filter: list of email domains this provider handles, e.g. ["acme.com"].
+                   Empty list = applies to ALL users.
+
+    priority: lower number = tried first when multiple providers match.
+    """
+    __tablename__ = "auth_providers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    provider_type: Mapped[str] = mapped_column(String(50), nullable=False, default="credential_delegation")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Which email domains this provider handles (empty = all)
+    domain_filter: Mapped[list] = mapped_column(JSON, default=list)
+
+    # ── Credential delegation ─────────────────────────────────────────────────
+    login_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    username_field: Mapped[str] = mapped_column(String(100), default="email")
+    password_field: Mapped[str] = mapped_column(String(100), default="password")
+    extra_body: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
+
+    # ── OIDC / OAuth2 ─────────────────────────────────────────────────────────
+    issuer_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    client_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    client_secret: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    scopes: Mapped[list] = mapped_column(JSON, default=lambda: ["openid", "email", "profile"])
+    extra_params: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    # ── Claim mapping (all types) ─────────────────────────────────────────────
+    # Dot-notation path into the response / ID token claims
+    email_claim: Mapped[str] = mapped_column(String(255), default="email")
+    roles_claim: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    department_claim: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    # Map external role names → AgentTrust roles
+    # e.g. {"Finance Manager": "finance_controller", "IT Admin": "admin"}
+    role_mapping: Mapped[dict] = mapped_column(JSON, default=dict)
+    default_roles: Mapped[list] = mapped_column(JSON, default=lambda: ["support_agent"])
+
+    created_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship()
+
+
+# ── AuthAdapter ───────────────────────────────────────────────────────────────
+
+class AuthAdapter(Base):
+    """
+    Credential delegation — forwards a user's email+password to an external
+    system to validate them. If the external system accepts the credentials,
+    AgentTrust auto-provisions the user and issues its own JWT.
+
+    Example: ERP users log in at AgentTrust with their ERP password.
+    AgentTrust calls the ERP login endpoint, gets user claims back, issues JWT.
+    The ERP password is never stored.
+
+    login_url:            POST https://erp.company.com/api/auth/login
+    username_field:       "email"      → {"email": "user@co.com", "password": "..."}
+    password_field:       "password"
+    extra_body:           {"tenantCode": "acme"}  (merged into every request)
+    email_response_field: "user.email" (dot path into response JSON)
+    roles_response_field: "user.roles"
+    """
+    __tablename__ = "auth_adapters"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    login_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    username_field: Mapped[str] = mapped_column(String(100), default="email")
+    password_field: Mapped[str] = mapped_column(String(100), default="password")
+    extra_body: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
+
+    # Where to find user claims in the response (dot-notation)
+    email_response_field: Mapped[str] = mapped_column(String(255), default="email")
+    roles_response_field: Mapped[str] = mapped_column(String(255), nullable=True)
+    department_response_field: Mapped[str] = mapped_column(String(255), nullable=True)
+
+    # Default roles assigned when the external system doesn't return any
+    default_roles: Mapped[list] = mapped_column(JSON, default=lambda: ["support_agent"])
+
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship()
+
+
+# ── IdentityProvider ──────────────────────────────────────────────────────────
+
+class IdentityProvider(Base):
+    """
+    Configures an external system to verify user identity at login.
+    Supports any HTTP API — Workday, SAP, LDAP gateway, custom HR systems, etc.
+
+    check_url supports {email} substitution:
+        GET  http://hr.company.com/api/v2/users/{email}
+        GET  http://system/employees?email={email}
+        POST http://directory/lookup  (body: {"email": "{email}"})
+
+    active_field uses dot notation into the response JSON:
+        "status"          → response["status"]
+        "data.user.active" → response["data"]["user"]["active"]
+    If active_field is blank, any success_http_code response means the user exists.
+    """
+    __tablename__ = "identity_providers"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    # Request
+    check_url: Mapped[str] = mapped_column(String(1000), nullable=False)
+    http_method: Mapped[str] = mapped_column(String(10), default="GET")
+    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_body: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    # Response matching
+    success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
+    active_field: Mapped[str] = mapped_column(String(255), nullable=True)
+    active_value: Mapped[str] = mapped_column(String(255), nullable=True)
+
+    # If True, provider being unreachable lets the user through (fail open)
+    fail_open: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship()
 
 
 # ── Connector ─────────────────────────────────────────────────────────────────

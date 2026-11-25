@@ -28,6 +28,46 @@ def has_tunnel(tenant_id: str) -> bool:
     return tenant_id in _tunnels
 
 
+async def query_via_tunnel(
+    tenant_id: str,
+    question: str,
+    user_token: str,
+    approved_tool: str | None = None,
+    timeout: int = 60,
+) -> dict | None:
+    """
+    Delegate a full query to the bridge.
+    user_token is the caller's raw Keycloak JWT — the bridge verifies it
+    independently so it never trusts externally-provided role strings.
+    Returns the bridge answer dict, or None if the bridge is not connected.
+    """
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return None
+
+    call_id = str(uuid.uuid4())
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending[call_id] = future
+
+    try:
+        await ws.send_text(json.dumps({
+            "id": call_id,
+            "type": "query",
+            "question": question,
+            "user_token": user_token,   # signed JWT — bridge verifies this
+            "tenant_id": tenant_id,
+            "approved_tool": approved_tool,
+        }))
+        return await asyncio.wait_for(future, timeout=timeout)
+    except asyncio.TimeoutError:
+        return None
+    except Exception:
+        return None
+    finally:
+        _pending.pop(call_id, None)
+
+
 async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30) -> dict:
     """Send a tool call to the bridge via its tunnel. Returns the result."""
     ws = _tunnels.get(tenant_id)
@@ -62,7 +102,9 @@ async def tunnel_ws(ws: WebSocket, token: str = ""):
     # Authenticate the bridge
     try:
         from app.auth.dependencies import _validate_token
-        user = await _validate_token(token)
+        from app.db.database import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            user = await _validate_token(token, db)
         tenant_id = user.tenant_id
     except Exception:
         await ws.close(code=4001, reason="Unauthorized")

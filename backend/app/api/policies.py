@@ -9,6 +9,7 @@ from typing import Any
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
 from app.db.models import Policy
+from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 
 router = APIRouter(prefix="/policies", tags=["Policies"])
 
@@ -145,6 +146,48 @@ async def delete_policy(
         raise HTTPException(status_code=404, detail="Policy not found")
     await db.delete(policy)
     await db.commit()
+
+
+class EvaluateRequest(BaseModel):
+    action: str
+    action_data: dict[str, Any] = {}
+    # Optional: bridge passes the real caller's role so policies evaluate against them
+    user_override: dict[str, Any] | None = None
+
+
+@router.post("/evaluate")
+async def evaluate_policy(
+    body: EvaluateRequest,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Evaluate policies for an action on behalf of an arbitrary caller identity.
+    Called by the bridge before executing a tool on behalf of a user.
+    The bridge authenticates with its own service token; user_override carries
+    the real caller's role/department so conditions evaluate against them.
+    """
+    caller = user
+    if body.user_override:
+        # Build an effective UserContext for the actual end-user
+        from copy import copy
+        caller = copy(user)
+        if "role" in body.user_override:
+            caller.roles = [body.user_override["role"]]
+        if "department" in body.user_override:
+            caller.department = body.user_override["department"]
+        if "region" in body.user_override:
+            caller.region = body.user_override["region"]
+
+    result = await policy_evaluate(db, action=body.action, action_data=body.action_data, user=caller)
+    if result is None:
+        return {"decision": "allow", "policy_name": None, "reason": "No matching policy — default allow"}
+    return {
+        "decision": result.decision.value,
+        "policy_name": result.policy_name,
+        "reason": result.reason,
+        "approver_role": result.approver_role,
+    }
 
 
 def _serialize(p: Policy) -> dict:

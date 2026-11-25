@@ -1,4 +1,4 @@
-import type { ApprovalTask, AuditEvent, Document, QueryResponse } from "./types";
+import type { ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, Document, IdentityProvider, QueryResponse } from "./types";
 
 const BASE = "/api";
 
@@ -38,6 +38,25 @@ export async function query(
       approved_task_id: opts?.approvedTaskId,
     }),
   });
+}
+
+// ── Metrics ───────────────────────────────────────────────────────────────────
+
+export interface DashboardMetrics {
+  queries_today: number;
+  denied_today: number;
+  approval_required_today: number;
+  avg_latency_ms: number;
+  approvals_pending: number;
+  indexed_documents: number;
+  queries_by_hour: { hour: string; count: number }[];
+  queries_by_day: { day: string; count: number }[];
+  policy_breakdown: { allow: number; deny: number; require_approval: number };
+  recent_events: { event_type: string; user_id: string | null; payload_summary: string; created_at: string }[];
+}
+
+export async function getMetrics(token: string): Promise<DashboardMetrics> {
+  return request("/metrics", token);
 }
 
 // ── Documents ─────────────────────────────────────────────────────────────────
@@ -106,16 +125,21 @@ export async function discoverConnector(
   token: string,
   base_url: string,
   auth_type: string,
-  auth_config: Record<string, string>
+  auth_config: Record<string, string>,
+  spec_url?: string | null
 ) {
   return request("/connectors/discover", token, {
     method: "POST",
-    body: JSON.stringify({ base_url, auth_type, auth_config }),
+    body: JSON.stringify({ base_url, auth_type, auth_config, spec_url: spec_url ?? undefined }),
   });
 }
 
 export async function listConnectors(token: string) {
   return request<import("./types").Connector[]>("/connectors", token);
+}
+
+export async function getBridgeStatus(token: string) {
+  return request<{ tool_count: number; tools: import("./types").BridgeTool[]; tenant_id: string }>("/bridge/status", token);
 }
 
 export async function createConnector(token: string, body: {
@@ -236,9 +260,6 @@ export async function updatePolicyBundle(token: string, body: {
   return request("/policy-bundle", token, { method: "PUT", body: JSON.stringify(body) });
 }
 
-export async function getBridgeStatus(token: string) {
-  return request<{ registered: boolean; total_tools: number; enabled_tools: number; api_title: string }>("/bridges", token);
-}
 
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
@@ -255,4 +276,80 @@ export async function listAuditEvents(
 
 export async function verifyAuditChain(token: string) {
   return request<{ chain_valid: boolean }>("/audit/verify", token);
+}
+
+// ── Universal Auth Providers ──────────────────────────────────────────────────
+
+export const listAuthProviders = (token: string) =>
+  request<{ providers: AuthProvider[] }>('/auth/providers', token);
+
+export const createAuthProvider = (token: string, body: Partial<AuthProvider>) =>
+  request<AuthProvider>('/auth/providers', token, { method: 'POST', body: JSON.stringify(body) });
+
+export const updateAuthProvider = (token: string, id: string, body: Partial<AuthProvider>) =>
+  request<AuthProvider>(`/auth/providers/${id}`, token, { method: 'PUT', body: JSON.stringify(body) });
+
+export const deleteAuthProvider = (token: string, id: string) =>
+  request<void>(`/auth/providers/${id}`, token, { method: 'DELETE' });
+
+export const testAuthProvider = (token: string, id: string, email: string, password?: string) => {
+  const qs = password ? `?email=${encodeURIComponent(email)}&password=${encodeURIComponent(password)}` : `?email=${encodeURIComponent(email)}`;
+  return request<{ accepted?: boolean; reachable?: boolean; http_status?: number; response_preview?: unknown; error?: string }>(
+    `/auth/providers/${id}/test${qs}`, token, { method: 'POST' }
+  );
+};
+
+export const getProvidersForDomain = (domain: string) =>
+  fetch(`/api/auth/providers/for-domain?domain=${encodeURIComponent(domain)}`)
+    .then(r => r.json()) as Promise<{ providers: Array<{ id: string; name: string; provider_type: string }> }>;
+
+export const startOAuth2 = (providerId: string) =>
+  fetch(`/api/auth/providers/${providerId}/oauth2/start`)
+    .then(r => r.json()) as Promise<{ redirect_url: string; provider: string }>;
+
+// ── Auth Adapters ─────────────────────────────────────────────────────────────
+
+export const listAuthAdapters = (token: string) =>
+  request<{ adapters: AuthAdapter[] }>('/auth-adapters', token);
+
+export const createAuthAdapter = (token: string, body: Partial<AuthAdapter>) =>
+  request<AuthAdapter>('/auth-adapters', token, { method: 'POST', body: JSON.stringify(body) });
+
+export const updateAuthAdapter = (token: string, id: string, body: Partial<AuthAdapter>) =>
+  request<AuthAdapter>(`/auth-adapters/${id}`, token, { method: 'PUT', body: JSON.stringify(body) });
+
+export const deleteAuthAdapter = (token: string, id: string) =>
+  request<void>(`/auth-adapters/${id}`, token, { method: 'DELETE' });
+
+export const testAuthAdapter = (token: string, id: string, email: string, password: string) =>
+  request<{ accepted: boolean; http_status: number; response_preview: unknown; error?: string }>(
+    `/auth-adapters/${id}/test?email=${encodeURIComponent(email)}&password=${encodeURIComponent(password)}`,
+    token,
+    { method: 'POST' }
+  );
+
+// ── Identity Providers ────────────────────────────────────────────────────────
+
+export async function listIdentityProviders(token: string): Promise<{ providers: IdentityProvider[] }> {
+  return request("/identity-providers", token);
+}
+
+export async function createIdentityProvider(token: string, body: Partial<IdentityProvider>): Promise<IdentityProvider> {
+  return request("/identity-providers", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updateIdentityProvider(token: string, id: string, body: Partial<IdentityProvider>): Promise<IdentityProvider> {
+  return request(`/identity-providers/${id}`, token, { method: "PUT", body: JSON.stringify(body) });
+}
+
+export async function deleteIdentityProvider(token: string, id: string): Promise<void> {
+  await request(`/identity-providers/${id}`, token, { method: "DELETE" });
+}
+
+export async function testIdentityProvider(
+  token: string,
+  id: string,
+  email: string,
+): Promise<{ email: string; provider: string; found: boolean; response_preview: unknown }> {
+  return request(`/identity-providers/${id}/test?email=${encodeURIComponent(email)}`, token, { method: "POST" });
 }

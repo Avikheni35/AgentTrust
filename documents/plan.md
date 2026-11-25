@@ -3,8 +3,8 @@
 ## Project Overview
 
 **Product:** AgentTrust — Universal AI Action Trust Layer  
-**Goal:** Build a multi-tenant SaaS platform that governs AI agent access to enterprise systems  
-**Stack:** Python (FastAPI), LangChain, PostgreSQL, pgvector, React/Next.js, Kubernetes  
+**Goal:** Build a self-hosted enterprise platform that governs AI agent access to enterprise systems, running entirely within each company's own infrastructure  
+**Stack:** Python (FastAPI), LangChain, PostgreSQL, pgvector, React/Next.js, Docker Compose / Kubernetes  
 **Timeline:** 24 months across 4 phases
 
 ---

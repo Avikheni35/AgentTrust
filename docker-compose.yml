@@ -33,33 +33,6 @@ services:
       timeout: 3s
       retries: 5
 
-  keycloak:
-    image: quay.io/keycloak/keycloak:24.0
-    container_name: agenttrust_keycloak
-    restart: unless-stopped
-    command: start-dev --import-realm
-    environment:
-      KEYCLOAK_ADMIN: admin
-      KEYCLOAK_ADMIN_PASSWORD: admin
-      KC_DB: postgres
-      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
-      KC_DB_USERNAME: agenttrust
-      KC_DB_PASSWORD: agenttrust
-      JAVA_OPTS_APPEND: "-Xms256m -Xmx512m"
-    volumes:
-      - ./infrastructure/keycloak/realm-import.json:/opt/keycloak/data/import/realm-import.json:ro
-    ports:
-      - "8080:8080"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/health/ready || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 10
-      start_period: 90s
-
   backend:
     build:
       context: ./backend
@@ -71,7 +44,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://agenttrust:agenttrust@postgres:5432/agenttrust
       REDIS_URL: redis://redis:6379/0
-      KEYCLOAK_URL: http://keycloak:8080
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-in-production}
+      DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@agenttrust.io}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD:-Admin1234!}
     ports:
       - "8000:8000"
     depends_on:
@@ -81,7 +56,9 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: >
+      sh -c "cd /app && alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
   frontend:
     image: node:20-alpine
@@ -92,9 +69,6 @@ services:
       WATCHPACK_POLLING: "true"
       NEXT_PUBLIC_API_URL: http://localhost:8000
       NEXT_INTERNAL_API_URL: http://backend:8000
-      NEXT_PUBLIC_KEYCLOAK_URL: http://localhost:8080
-      NEXT_PUBLIC_KEYCLOAK_REALM: agenttrust
-      NEXT_PUBLIC_KEYCLOAK_CLIENT_ID: agenttrust-frontend
     volumes:
       - ./frontend:/app
       - frontend_node_modules:/app/node_modules
@@ -103,6 +77,41 @@ services:
       - "3000:3000"
     depends_on:
       - backend
+
+  bridge:
+    build: ./sdk/bridge
+    container_name: at-bridge
+    restart: unless-stopped
+    ports:
+      - "7700:3010"
+    volumes:
+      - at_bridge_data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+    environment:
+      AT_URL: http://backend:8000
+      AT_USERNAME: ${AT_USERNAME:-admin@agenttrust.io}
+      AT_PASSWORD: ${AT_PASSWORD:-Admin1234!}
+      API_URL: ${BRIDGE_API_URL:-}
+      API_AUTH_TYPE: ${BRIDGE_API_AUTH_TYPE:-api_key}
+      API_LOGIN_PATH: ${BRIDGE_API_LOGIN_PATH:-/api/auth/login}
+      API_LOGIN_USERNAME_FIELD: ${BRIDGE_API_LOGIN_USERNAME_FIELD:-email}
+      API_LOGIN_TENANT_CODE: ${BRIDGE_API_LOGIN_TENANT_CODE:-}
+      API_USERNAME: ${BRIDGE_API_USERNAME:-}
+      API_PASSWORD: ${BRIDGE_API_PASSWORD:-}
+      API_TOKEN_FIELD: ${BRIDGE_API_TOKEN_FIELD:-accessToken}
+      API_SPEC_URL: ${BRIDGE_API_SPEC_URL:-}
+    depends_on:
+      - backend
+
+  demo-erp:
+    build: ./demo-erp
+    container_name: at-demo-erp
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
 
   nginx:
     image: nginx:alpine
@@ -123,3 +132,4 @@ volumes:
   redis_data:
   nginx_certs:
   frontend_node_modules:
+  at_bridge_data:

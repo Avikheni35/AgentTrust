@@ -13,6 +13,8 @@ from .config import settings
 from .discovery import fetch_spec, spec_to_tools
 from .executor import execute_tool
 from . import integrations, tool_selector, local_rag, policy_cache, audit_sender, tunnel
+from .token_manager import get_token
+from .mcp_server import router as mcp_router
 
 
 # ── Startup ───────────────────────────────────────────────────────────────────
@@ -22,9 +24,17 @@ async def lifespan(app: FastAPI):
     integrations.load_initial()
     policy_cache.load()
 
-    audit_sender.configure(settings.at_url, settings.at_token)
+    # Fetch a fresh cloud token (handles Keycloak auto-login)
+    token = await get_token()
+    audit_sender.configure(settings.at_url, token)
 
-    # Seed from legacy single-API env vars
+    # Pull connectors from AgentTrust cloud (preferred — zero-config SaaS flow)
+    if token and settings.at_url:
+        pulled = await _pull_connectors_from_cloud()
+        if pulled:
+            print(f"[bridge] ✓ Pulled {pulled} connector(s) from AgentTrust")
+
+    # Seed from legacy single-API env vars (fallback when cloud pull finds nothing)
     if settings.api_url and not integrations.get_all():
         await _add_integration_from_env()
 
@@ -33,11 +43,12 @@ async def lifespan(app: FastAPI):
         await _add_integrations_from_json()
 
     # Sync policy bundle from cloud
-    if settings.at_token and settings.at_url:
+    if token and settings.at_url:
         asyncio.create_task(_sync_policy_and_register())
 
     # Establish tunnel to cloud (for external MCP agents)
-    tunnel.configure(settings.at_url, settings.at_token, _execute_tool_by_name)
+    # on_connect re-registers tools so the backend always knows about them after a restart
+    tunnel.configure(settings.at_url, token, _execute_tool_by_name, on_connect=_register_with_agenttrust)
     asyncio.create_task(tunnel.run())
 
     # Background audit flush
@@ -50,9 +61,73 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AgentTrust Bridge", lifespan=lifespan)
+app.include_router(mcp_router)
 
 
 # ── Init helpers ──────────────────────────────────────────────────────────────
+
+async def _pull_connectors_from_cloud() -> int:
+    """Fetch connector configs from AgentTrust and register them as integrations."""
+    from .integrations import AuthConfig, add, get_all
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(
+                f"{settings.at_url}/v1/bridge/connectors",
+                headers={"Authorization": f"Bearer {await get_token()}"},
+            )
+            if resp.status_code != 200:
+                print(f"[bridge] Could not pull connectors: HTTP {resp.status_code}")
+                return 0
+            data = resp.json()
+    except Exception as e:
+        print(f"[bridge] Cloud connector pull failed: {e}")
+        return 0
+
+    existing_ids = {i.id for i in get_all()}
+    count = 0
+    for c in data.get("connectors", []):
+        if c["id"] in existing_ids:
+            # Still refresh sensitivity map in case it changed
+            if c.get("sensitivity_map"):
+                _apply_sensitivity_map(c["id"], c["sensitivity_map"])
+            continue
+        # Credentials never come from cloud — use local env vars
+        auth = AuthConfig(
+            type=settings.api_auth_type,
+            api_key=settings.api_key,
+            api_key_header=settings.api_key_header,
+            bearer_token=settings.api_bearer_token,
+            username=settings.api_username,
+            password=settings.api_password,
+            login_path=settings.api_login_path,
+            token_field=settings.api_token_field,
+            login_extra={"tenantCode": settings.api_login_tenant_code} if settings.api_login_tenant_code else {},
+        )
+        intg = add(
+            name=c["name"],
+            url=c["base_url"],
+            auth=auth,
+            spec_url=c.get("spec_url") or "",
+            integration_id=c["id"],
+        )
+        await _discover_integration(intg.id)
+        if c.get("sensitivity_map"):
+            _apply_sensitivity_map(intg.id, c["sensitivity_map"])
+        count += 1
+    return count
+
+
+def _apply_sensitivity_map(integration_id: str, sensitivity_map: dict):
+    """Apply path→sensitivity mappings from connector endpoint groups to tools."""
+    from .integrations import get, set_tool_sensitivity
+    intg = get(integration_id)
+    if not intg:
+        return
+    for tool in intg.tools:
+        sensitivity = sensitivity_map.get(tool.path)
+        if sensitivity:
+            set_tool_sensitivity(integration_id, tool.name, sensitivity)
+
 
 async def _add_integration_from_env():
     from .integrations import AuthConfig, add
@@ -64,7 +139,8 @@ async def _add_integration_from_env():
         username=settings.api_username,
         password=settings.api_password,
     )
-    intg = add(name="Default API", url=settings.api_url, auth=auth)
+    intg = add(name="Default API", url=settings.api_url, auth=auth,
+               spec_url=settings.api_spec_url)
     await _discover_integration(intg.id)
 
 
@@ -96,9 +172,23 @@ async def _discover_integration(integration_id: str):
     intg = get(integration_id)
     if not intg:
         return
-    spec = await fetch_spec(intg.url)
+    # Load spec from bundled file, explicit URL, or by probing the API
+    spec = None
+    if intg.spec_url:
+        if intg.spec_url.startswith("bundled:"):
+            # Load from /bridge/app/specs/<name>.json
+            import json
+            spec_name = intg.spec_url.removeprefix("bundled:")
+            spec_file = Path(__file__).parent / "specs" / spec_name
+            if spec_file.exists():
+                spec = json.loads(spec_file.read_text())
+                print(f"[bridge] Loaded bundled spec: {spec_name}")
+        else:
+            spec = await fetch_spec(intg.spec_url)
     if not spec:
-        print(f"[bridge] No OpenAPI spec found for {intg.url}")
+        spec = await fetch_spec(intg.url)
+    if not spec:
+        print(f"[bridge] No OpenAPI spec found for {intg.name}")
         return
     tools = spec_to_tools(spec, prefix=intg.id)
     update_tools(integration_id, tools, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
@@ -107,7 +197,7 @@ async def _discover_integration(integration_id: str):
 
 
 async def _sync_policy_and_register():
-    synced = await policy_cache.sync_from_cloud(settings.at_url, settings.at_token)
+    synced = await policy_cache.sync_from_cloud(settings.at_url, await get_token())
     if synced:
         print("[bridge] ✓ Policy bundle synced from cloud")
     await _register_with_agenttrust()
@@ -125,9 +215,9 @@ async def _register_with_agenttrust():
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             resp = await client.post(
-                f"{settings.at_url}/v1/bridges/register",
+                f"{settings.at_url}/v1/bridge/register",
                 json=payload,
-                headers={"Authorization": f"Bearer {settings.at_token}"},
+                headers={"Authorization": f"Bearer {await get_token()}"},
             )
             if resp.status_code in (200, 201):
                 print(f"[bridge] ✓ Registered {len(tools_payload)} tools with AgentTrust")
@@ -157,6 +247,16 @@ async def _execute_tool_by_name(tool_name: str, params: dict) -> dict:
 async def ui():
     ui_path = Path(__file__).parent / "ui" / "index.html"
     return HTMLResponse(ui_path.read_text())
+
+
+@app.get("/specs/{spec_name}")
+async def serve_spec(spec_name: str):
+    """Serve bundled OpenAPI specs — bridge fetches these on startup for known integrations."""
+    import json
+    spec_path = Path(__file__).parent / "specs" / spec_name
+    if not spec_path.exists() or spec_path.suffix != ".json":
+        raise HTTPException(404, "Spec not found")
+    return json.loads(spec_path.read_text())
 
 
 # ── Status ────────────────────────────────────────────────────────────────────
@@ -262,12 +362,69 @@ async def set_sensitivity(integration_id: str, tool_name: str, body: Sensitivity
     return tool.to_dict()
 
 
+# ── Flat tool routes (used by the management UI) ─────────────────────────────
+
+def _find_tool(tool_name: str):
+    """Find (integration_id, tool) by name across all integrations."""
+    for intg in integrations.get_all():
+        for t in intg.tools:
+            if t.name == tool_name:
+                return intg.id, t
+    return None, None
+
+
+@app.post("/tools/{tool_name}/toggle")
+async def toggle_tool_flat(tool_name: str):
+    iid, _ = _find_tool(tool_name)
+    if not iid:
+        raise HTTPException(404, f"Tool '{tool_name}' not found")
+    tool = integrations.toggle_tool(iid, tool_name)
+    tool_selector.invalidate(tool_name)
+    asyncio.create_task(_register_with_agenttrust())
+    return tool.to_dict()
+
+
+@app.post("/tools/{tool_name}/sensitivity")
+async def set_sensitivity_flat(tool_name: str, body: SensitivityUpdate):
+    allowed = {"public", "internal", "confidential", "restricted"}
+    if body.sensitivity not in allowed:
+        raise HTTPException(400, f"Must be one of: {allowed}")
+    iid, _ = _find_tool(tool_name)
+    if not iid:
+        raise HTTPException(404, "Tool not found")
+    tool = integrations.set_tool_sensitivity(iid, tool_name, body.sensitivity)
+    return tool.to_dict()
+
+
+class TestRequest(BaseModel):
+    params: dict[str, Any] = {}
+
+
+@app.post("/tools/{tool_name}/test")
+async def test_tool(tool_name: str, body: TestRequest):
+    _, tool = _find_tool(tool_name)
+    if not tool:
+        raise HTTPException(404, f"Tool '{tool_name}' not found or disabled")
+    result = await execute_tool(tool, body.params)
+    return result
+
+
+@app.post("/sync")
+async def sync_all():
+    for intg in integrations.get_all():
+        asyncio.create_task(_discover_integration(intg.id))
+    asyncio.create_task(_register_with_agenttrust())
+    return {"message": "Sync started"}
+
+
 # ── Query (main endpoint — SDK points here) ───────────────────────────────────
 
 class QueryRequest(BaseModel):
     question: str
     user_id: str = "anonymous"
     user_role: str = "guest"
+    user_email: str = ""
+    user_name: str = ""
     tenant_id: str = "default"
     approved_tool: str | None = None
     max_sources: int = 5
@@ -280,6 +437,8 @@ async def query(body: QueryRequest):
         question=body.question,
         user_id=body.user_id,
         user_role=body.user_role,
+        user_email=body.user_email,
+        user_name=body.user_name,
         tenant_id=body.tenant_id,
         approved_tool=body.approved_tool,
     )

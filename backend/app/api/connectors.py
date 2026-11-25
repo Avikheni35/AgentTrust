@@ -27,6 +27,7 @@ class DiscoverRequest(BaseModel):
     base_url: str
     auth_type: str  # api_key | bearer | basic | oauth2
     auth_config: dict = {}
+    spec_url: str | None = None
 
 
 class EndpointGroupIn(BaseModel):
@@ -53,6 +54,7 @@ class ConnectorUpdate(BaseModel):
     base_url: str | None = None
     auth_type: str | None = None
     auth_config: dict | None = None
+    spec_url: str | None = None
     sync_schedule: str | None = None
     endpoint_groups: list[EndpointGroupIn] | None = None  # replaces all groups when provided
 
@@ -78,7 +80,7 @@ async def discover(
     if not reachable:
         raise HTTPException(status_code=400, detail="Cannot reach the provided base URL. Check the URL and credentials.")
 
-    result = await discover_spec(body.base_url, body.auth_type, body.auth_config)
+    result = await discover_spec(body.base_url, body.auth_type, body.auth_config, spec_url=body.spec_url)
     if not result:
         return {
             "spec_found": False,
@@ -241,6 +243,8 @@ async def update_connector(
         connector.auth_config = body.auth_config
     if body.sync_schedule is not None:
         connector.sync_schedule = body.sync_schedule
+    if body.spec_url is not None:
+        connector.spec_url = body.spec_url
 
     if body.endpoint_groups is not None:
         # Replace all groups

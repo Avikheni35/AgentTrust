@@ -25,8 +25,25 @@ async def handle(
     user_role: str,
     tenant_id: str,
     approved_tool: str | None = None,
+    user_email: str = "",
+    user_name: str = "",
 ) -> dict:
     start = time.monotonic()
+
+    # Short-circuit identity questions — answer from the Keycloak JWT, never the ERP service account
+    if _is_identity_question(question):
+        display = user_name or user_email or user_id
+        role_label = user_role.replace("_", " ").title() if user_role else "User"
+        answer = f"You are **{display}**"
+        if user_email and user_name:
+            answer += f" ({user_email})"
+        answer += f" with the role **{role_label}** in AgentTrust."
+        return {
+            "answer": answer,
+            "citations": [],
+            "tool_calls_made": [],
+            "latency_ms": _ms(start),
+        }
 
     # 1. Local RAG
     chunks = local_rag.search(question, top_k=5)
@@ -115,7 +132,10 @@ async def handle(
             )
 
     # 8. Generate answer
-    answer = await _generate_answer(question, chunks, tool_results)
+    answer = await _generate_answer(
+        question, chunks, tool_results,
+        user_name=user_name, user_email=user_email, user_role=user_role,
+    )
 
     latency_ms = _ms(start)
 
@@ -137,8 +157,40 @@ async def handle(
     }
 
 
+_IDENTITY_PATTERNS = [
+    "who am i", "who are you talking to", "what is my name", "what's my name",
+    "what is my role", "what's my role", "what is my account", "my profile",
+    "my user", "am i logged", "which user am i", "my identity",
+]
+
+
+def _is_identity_question(question: str) -> bool:
+    q = question.lower().strip()
+    return any(p in q for p in _IDENTITY_PATTERNS)
+
+
 def _ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
+
+
+def _normalize_currency(data: Any) -> Any:
+    """
+    Recursively convert *Cents integer fields to euro floats in-place.
+    e.g. totalGrossCents: 3700 → totalGross: 37.00 (EUR)
+    Fields already in euros (floats like revenueYTD) are left untouched.
+    """
+    if isinstance(data, dict):
+        result = {}
+        for k, v in data.items():
+            if k.endswith("Cents") and isinstance(v, (int, float)):
+                euro_key = k[:-5]  # strip "Cents"
+                result[euro_key] = round(v / 100, 2)
+            else:
+                result[k] = _normalize_currency(v)
+        return result
+    if isinstance(data, list):
+        return [_normalize_currency(item) for item in data]
+    return data
 
 
 def _extract_params(question: str, tool) -> dict:
@@ -155,14 +207,24 @@ def _extract_params(question: str, tool) -> dict:
         name = p.name.lower()
         # Date params
         if p.type in ("string",) and any(w in name for w in ("date", "from", "since", "start")):
+            from datetime import timedelta
             today = datetime.now(timezone.utc)
             if "last month" in q or "previous month" in q:
-                first = today.replace(day=1)
-                last_month = (first.replace(day=1) - __import__("datetime").timedelta(days=1)).replace(day=1)
-                params[p.name] = last_month.strftime("%Y-%m-%d")
+                first_of_this = today.replace(day=1)
+                last_month_start = (first_of_this - timedelta(days=1)).replace(day=1)
+                params[p.name] = last_month_start.strftime("%Y-%m-%d")
             elif "this month" in q:
                 params[p.name] = today.replace(day=1).strftime("%Y-%m-%d")
             elif "today" in q:
+                params[p.name] = today.strftime("%Y-%m-%d")
+        if p.type in ("string",) and any(w in name for w in ("to", "end", "until", "through")):
+            from datetime import timedelta
+            today = datetime.now(timezone.utc)
+            if "last month" in q or "previous month" in q:
+                first_of_this = today.replace(day=1)
+                last_month_end = first_of_this - timedelta(days=1)
+                params[p.name] = last_month_end.strftime("%Y-%m-%d")
+            elif "this month" in q:
                 params[p.name] = today.strftime("%Y-%m-%d")
         # Amount params
         if p.type in ("integer", "number") and any(w in name for w in ("amount", "min", "max", "price")):
@@ -188,9 +250,32 @@ def _extract_params(question: str, tool) -> dict:
     return params
 
 
-async def _generate_answer(question: str, chunks: list, tool_results: list) -> str:
+async def _generate_answer(
+    question: str,
+    chunks: list,
+    tool_results: list,
+    user_name: str = "",
+    user_email: str = "",
+    user_role: str = "",
+) -> str:
     """Generate answer using configured LLM backend."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    # Build the Trust Layer user identity line so the LLM never confuses the
+    # ERP service account (buchhalter@erp.demo) with the actual logged-in user.
+    if user_name or user_email:
+        identity_parts = []
+        if user_name:
+            identity_parts.append(user_name)
+        if user_email:
+            identity_parts.append(f"({user_email})")
+        if user_role:
+            identity_parts.append(f"[{user_role}]")
+        user_identity = "The user asking this question is: " + " ".join(identity_parts) + ".\n"
+    elif user_role:
+        user_identity = f"The user asking this question has role: {user_role}.\n"
+    else:
+        user_identity = ""
 
     context = "\n\n".join(f"[{i+1}] {c['text']}" for i, c in enumerate(chunks)) or "No document context."
     tools_context = "\n\n".join(
@@ -200,12 +285,16 @@ async def _generate_answer(question: str, chunks: list, tool_results: list) -> s
 
     prompt = (
         f"Today: {today}.\n"
+        f"{user_identity}"
         f"Answer the user's question using the provided sources and live data.\n"
         f"Cite document sources as [1], [2], etc.\n"
-        f"Convert cents to euros by dividing by 100 (e.g. 500000 → €5,000.00).\n\n"
+        f"Fields ending in 'Cents' are integers in euro-cents — divide by 100 to show in €.\n"
+        f"Negative Cents values mean refunds or returns — keep the minus sign (e.g. -2000 cents = -€20.00).\n"
+        f"Other numeric fields (floats) are already in €.\n\n"
         f"Document sources:\n{context}\n\n"
         f"{('Live API data:\n' + tools_context) if tools_context else ''}\n\n"
-        f"Question: {question}\n\nAnswer:"
+        f"Question: {question}\n\n"
+        f"Show your arithmetic step by step, then give the final answer in bold.\n\nAnswer:"
     )
 
     if settings.llm_backend == "local" and settings.ollama_url:

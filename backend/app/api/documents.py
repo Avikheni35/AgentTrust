@@ -127,5 +127,9 @@ async def delete_document(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
     _check_ownership(user, document)
+    # Delete chunks first to avoid FK constraint violation
+    from sqlalchemy import delete as sql_delete
+    from app.db.models import DocumentChunk
+    await db.execute(sql_delete(DocumentChunk).where(DocumentChunk.document_id == document_id))
     await db.delete(document)
     await db.commit()

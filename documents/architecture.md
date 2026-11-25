@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-AgentTrust is a multi-tenant SaaS platform that sits between employees, AI agents, and enterprise systems. It enforces identity, permissions, policies, and audit controls before any AI agent can retrieve data or execute an action.
+AgentTrust is a self-hosted enterprise platform that runs entirely within a company's own infrastructure. It sits between employees, AI agents, and enterprise systems, enforcing identity, permissions, policies, and audit controls before any AI agent can retrieve data or execute an action. Each company operates its own isolated instance — no data is shared with or routed through external services.
 
 ```
 ┌─────────────────────────────────────────┐
@@ -250,13 +250,14 @@ Shared business ontology that gives AI agents company-specific context.
 | Object store | Documents, attachments, exports | S3 / Azure Blob |
 | Secrets | OAuth tokens, API keys | HashiCorp Vault |
 
-### 3.2 Multi-tenancy model
+### 3.2 Tenancy model
 
-- Every database table includes `tenant_id`
-- All queries apply `WHERE tenant_id = ?` at the ORM layer
-- Vector DB uses namespaced collections per tenant
-- Separate encryption keys per tenant (BYOK supported)
-- Admin users are scoped to a single tenant
+Each company runs its own AgentTrust instance — there is no cross-company data sharing. The database schema retains a `tenant_id` column on all tables (the default value is `"default"`), which provides two benefits:
+
+- **Internal business units**: a single installation can optionally serve multiple departments or divisions within the same company, each with their own users, policies, and connectors
+- **Future-proofing**: the schema is compatible with a future managed multi-tenant offering without a migration
+
+For most self-hosted deployments, all data lives under a single `tenant_id = "default"`. Admins can create additional tenants via the API if needed for internal isolation.
 
 ---
 
@@ -290,37 +291,52 @@ User → SSO → Identity Service → JWT (user identity + roles + tenant)
 
 ## 5. Deployment Architecture
 
+AgentTrust is self-hosted. Each company runs their own instance inside their own infrastructure. No data leaves the company's environment.
+
+### 5.1 Standard deployment (Docker Compose)
+
+For most companies, a single-server Docker Compose deployment is sufficient:
+
 ```
-┌─────────────────────────────────────┐
-│         Kubernetes Cluster           │
-│                                      │
-│  ┌──────────┐  ┌──────────────────┐  │
-│  │ Frontend │  │  API Gateway     │  │
-│  │ (Next.js)│  │  (Kong / Nginx)  │  │
-│  └──────────┘  └──────────────────┘  │
-│                                      │
-│  ┌──────────┐  ┌──────────────────┐  │
-│  │ Identity │  │  Orchestrator    │  │
-│  │ Service  │  │  (Python)        │  │
-│  └──────────┘  └──────────────────┘  │
-│                                      │
-│  ┌──────────┐  ┌──────────────────┐  │
-│  │ RAG      │  │  Policy Engine   │  │
-│  │ Service  │  │  (OPA)           │  │
-│  └──────────┘  └──────────────────┘  │
-│                                      │
-│  ┌──────────┐  ┌──────────────────┐  │
-│  │ Workflow │  │  Audit Service   │  │
-│  │ Engine   │  │                  │  │
-│  └──────────┘  └──────────────────┘  │
-│                                      │
-│  ┌──────────┐  ┌──────────────────┐  │
-│  │PostgreSQL│  │  Qdrant / Redis  │  │
-│  │          │  │                  │  │
-│  └──────────┘  └──────────────────┘  │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│   Company's own server / VM / bare metal  │
+│                                           │
+│  docker-compose up                        │
+│                                           │
+│  ┌──────────┐  ┌──────────────────────┐   │
+│  │ Frontend │  │  Nginx (reverse proxy│   │
+│  │ (Next.js)│  │  + TLS termination)  │   │
+│  └──────────┘  └──────────────────────┘   │
+│                                           │
+│  ┌──────────┐  ┌──────────────────────┐   │
+│  │ FastAPI  │  │  Bridge / MCP server │   │
+│  │ backend  │  │  (port 7700)         │   │
+│  └──────────┘  └──────────────────────┘   │
+│                                           │
+│  ┌──────────┐  ┌──────────────────────┐   │
+│  │PostgreSQL│  │  Redis               │   │
+│  │+ pgvector│  │                      │   │
+│  └──────────┘  └──────────────────────┘   │
+└──────────────────────────────────────────┘
 ```
 
-**Cloud targets:** AWS (primary), Azure (EU residency option), GCP  
-**CI/CD:** GitHub Actions → Docker → Helm → Kubernetes  
-**Observability:** OpenTelemetry + Prometheus + Grafana
+### 5.2 High-availability deployment (Kubernetes)
+
+For larger deployments or companies that already run Kubernetes internally:
+
+- Each service is a separate Deployment/StatefulSet
+- PostgreSQL via managed internal service or Postgres Operator
+- Redis via managed internal service or Redis Operator
+- Ingress via company's existing ingress controller
+- Secrets via company's secrets manager (Vault, Kubernetes Secrets, etc.)
+
+### 5.3 Air-gapped deployment
+
+For regulated environments (banks, defence, public sector):
+
+- All container images pre-pulled and hosted in internal registry
+- No outbound internet calls required at runtime
+- OpenAI can be replaced with a self-hosted LLM (Ollama, vLLM, Azure OpenAI in a private endpoint)
+
+**CI/CD (for the company's internal upgrade process):** pull new image tags, run `docker compose up --build` or apply new Helm chart  
+**Observability:** OpenTelemetry + Prometheus + Grafana (self-hosted), or export to company's existing monitoring stack

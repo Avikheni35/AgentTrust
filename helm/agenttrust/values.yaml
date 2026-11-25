@@ -1,0 +1,141 @@
+# ── Global ────────────────────────────────────────────────────────────────────
+global:
+  imageRegistry: ""
+  imagePullSecrets: []
+
+# ── Backend ───────────────────────────────────────────────────────────────────
+backend:
+  image:
+    repository: agenttrust/backend
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
+  env:
+    APP_ENV: production
+    OPENAI_LLM_MODEL: gpt-4o-mini
+    OPENAI_EMBEDDING_MODEL: text-embedding-3-small
+    OPENAI_EMBEDDING_DIMENSIONS: "1536"
+    MAX_RETRIEVAL_CHUNKS: "8"
+    JWT_ACCESS_TOKEN_EXPIRE_HOURS: "8"
+    DEFAULT_ADMIN_EMAIL: admin@agenttrust.io
+    LLM_PROVIDER: openai
+  # Sensitive values — set via --set or external secret
+  secrets:
+    openaiApiKey: ""
+    jwtSecretKey: ""
+    defaultAdminPassword: Admin1234!
+    databaseUrl: ""   # overrides postgresql subchart URL when set
+    redisUrl: ""      # overrides redis subchart URL when set
+    smtpPassword: ""
+  smtp:
+    host: ""
+    port: "587"
+    user: ""
+    from: "agenttrust@your-domain.com"
+    tls: "true"
+    starttls: "true"
+  service:
+    type: ClusterIP
+    port: 8000
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: 8000
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /health
+      port: 8000
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    failureThreshold: 3
+
+# ── Frontend ──────────────────────────────────────────────────────────────────
+frontend:
+  image:
+    repository: agenttrust/frontend
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  service:
+    type: ClusterIP
+    port: 3000
+
+# ── Ingress ───────────────────────────────────────────────────────────────────
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-body-size: "50m"
+    # cert-manager.io/cluster-issuer: letsencrypt-prod
+  hosts:
+    - host: agenttrust.example.com
+      paths:
+        - path: /api
+          pathType: Prefix
+          backend: backend
+        - path: /v1
+          pathType: Prefix
+          backend: backend
+        - path: /
+          pathType: Prefix
+          backend: frontend
+  tls: []
+  # - secretName: agenttrust-tls
+  #   hosts:
+  #     - agenttrust.example.com
+
+# ── PostgreSQL (Bitnami subchart) ─────────────────────────────────────────────
+postgresql:
+  enabled: true
+  auth:
+    database: agenttrust
+    username: agenttrust
+    password: changeme
+  primary:
+    initdb:
+      scripts:
+        enable_pgvector.sql: |
+          CREATE EXTENSION IF NOT EXISTS vector;
+    persistence:
+      size: 20Gi
+  architecture: standalone
+
+# ── Redis (Bitnami subchart) ──────────────────────────────────────────────────
+redis:
+  enabled: true
+  auth:
+    enabled: false
+  architecture: standalone
+  master:
+    persistence:
+      size: 2Gi
+
+# ── Bridge (optional MCP sidecar) ─────────────────────────────────────────────
+bridge:
+  enabled: false
+  image:
+    repository: agenttrust/bridge
+    tag: latest
+    pullPolicy: IfNotPresent
+  replicas: 1
+  service:
+    type: ClusterIP
+    port: 7700

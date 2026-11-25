@@ -1,0 +1,224 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "M3 ERP",
+    "description": "M3 Enterprise Resource Planning API",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/api/employees": {
+      "get": {
+        "operationId": "list_employees",
+        "summary": "List all employees",
+        "description": "Returns all employee records including name, role, department, and payroll info",
+        "tags": ["HR & Payroll"],
+        "parameters": [
+          {"name": "department", "in": "query", "schema": {"type": "string"}, "description": "Filter by department"},
+          {"name": "status",     "in": "query", "schema": {"type": "string"}, "description": "Filter by status (active/inactive)"},
+          {"name": "page",       "in": "query", "schema": {"type": "integer"}, "description": "Page number"},
+          {"name": "limit",      "in": "query", "schema": {"type": "integer"}, "description": "Records per page"}
+        ],
+        "responses": {"200": {"description": "List of employees"}}
+      }
+    },
+    "/api/employees/{id}": {
+      "get": {
+        "operationId": "get_employee",
+        "summary": "Get employee by ID",
+        "description": "Returns full employee record including salary, role, and department",
+        "tags": ["HR & Payroll"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}, "description": "Employee ID"}
+        ],
+        "responses": {"200": {"description": "Employee record"}}
+      }
+    },
+    "/api/payroll": {
+      "get": {
+        "operationId": "list_payroll",
+        "summary": "List payroll records",
+        "description": "Returns payroll entries with salary, deductions, and net pay per employee",
+        "tags": ["HR & Payroll"],
+        "parameters": [
+          {"name": "month",  "in": "query", "schema": {"type": "string"}, "description": "Month filter (YYYY-MM)"},
+          {"name": "department", "in": "query", "schema": {"type": "string"}, "description": "Filter by department"}
+        ],
+        "responses": {"200": {"description": "Payroll records"}}
+      }
+    },
+    "/api/customers": {
+      "get": {
+        "operationId": "list_customers",
+        "summary": "List all customers",
+        "description": "Returns customer records including contact info, credit limit, and outstanding balance",
+        "tags": ["Customers & Cash"],
+        "parameters": [
+          {"name": "country", "in": "query", "schema": {"type": "string"}, "description": "Filter by country code"},
+          {"name": "search",  "in": "query", "schema": {"type": "string"}, "description": "Search by name or email"}
+        ],
+        "responses": {"200": {"description": "Customer list"}}
+      }
+    },
+    "/api/customers/{id}": {
+      "get": {
+        "operationId": "get_customer",
+        "summary": "Get customer by ID",
+        "description": "Returns full customer record with outstanding balance and invoices",
+        "tags": ["Customers & Cash"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}, "description": "Customer ID"}
+        ],
+        "responses": {"200": {"description": "Customer record"}}
+      }
+    },
+    "/api/cash-book": {
+      "get": {
+        "operationId": "list_cash_book",
+        "summary": "List cash book entries",
+        "description": "Returns cash inflow and outflow transactions",
+        "tags": ["Customers & Cash"],
+        "parameters": [
+          {"name": "from_date", "in": "query", "schema": {"type": "string"}, "description": "Start date (YYYY-MM-DD)"},
+          {"name": "to_date",   "in": "query", "schema": {"type": "string"}, "description": "End date (YYYY-MM-DD)"}
+        ],
+        "responses": {"200": {"description": "Cash book entries"}}
+      }
+    },
+    "/api/bank-accounts": {
+      "get": {
+        "operationId": "list_bank_accounts",
+        "summary": "List bank accounts",
+        "description": "Returns company bank accounts with current balances",
+        "tags": ["Customers & Cash"],
+        "responses": {"200": {"description": "Bank account list"}}
+      }
+    },
+    "/api/accounts": {
+      "get": {
+        "operationId": "list_accounts",
+        "summary": "List chart of accounts",
+        "description": "Returns the general ledger chart of accounts",
+        "tags": ["Customers & Cash"],
+        "parameters": [
+          {"name": "type", "in": "query", "schema": {"type": "string"}, "description": "Account type (asset/liability/equity/revenue/expense)"}
+        ],
+        "responses": {"200": {"description": "Chart of accounts"}}
+      }
+    },
+    "/api/fixed-assets": {
+      "get": {
+        "operationId": "list_fixed_assets",
+        "summary": "List fixed assets",
+        "description": "Returns company fixed assets with depreciation info",
+        "tags": ["Customers & Cash"],
+        "responses": {"200": {"description": "Fixed assets"}}
+      }
+    },
+    "/api/sales-invoices": {
+      "get": {
+        "operationId": "list_sales_invoices",
+        "summary": "List sales invoices",
+        "description": "Returns sales invoices with status, amounts, and due dates",
+        "tags": ["Finance"],
+        "parameters": [
+          {"name": "status",    "in": "query", "schema": {"type": "string"}, "description": "Filter by status (open/paid/overdue)"},
+          {"name": "customer",  "in": "query", "schema": {"type": "string"}, "description": "Filter by customer ID"},
+          {"name": "from_date", "in": "query", "schema": {"type": "string"}, "description": "Start date (YYYY-MM-DD)"},
+          {"name": "to_date",   "in": "query", "schema": {"type": "string"}, "description": "End date (YYYY-MM-DD)"}
+        ],
+        "responses": {"200": {"description": "Sales invoices"}}
+      }
+    },
+    "/api/vendor-invoices": {
+      "get": {
+        "operationId": "list_vendor_invoices",
+        "summary": "List vendor invoices",
+        "description": "Returns vendor (accounts payable) invoices",
+        "tags": ["Finance"],
+        "parameters": [
+          {"name": "status",   "in": "query", "schema": {"type": "string"}, "description": "Filter by status"},
+          {"name": "supplier", "in": "query", "schema": {"type": "string"}, "description": "Filter by supplier ID"}
+        ],
+        "responses": {"200": {"description": "Vendor invoices"}}
+      }
+    },
+    "/api/payments": {
+      "get": {
+        "operationId": "list_payments",
+        "summary": "List payments",
+        "description": "Returns payment records (both received and made)",
+        "tags": ["Finance"],
+        "parameters": [
+          {"name": "type",      "in": "query", "schema": {"type": "string"}, "description": "Payment type (received/made)"},
+          {"name": "from_date", "in": "query", "schema": {"type": "string"}, "description": "Start date (YYYY-MM-DD)"},
+          {"name": "to_date",   "in": "query", "schema": {"type": "string"}, "description": "End date (YYYY-MM-DD)"}
+        ],
+        "responses": {"200": {"description": "Payment records"}}
+      }
+    },
+    "/api/journal-entries": {
+      "get": {
+        "operationId": "list_journal_entries",
+        "summary": "List journal entries",
+        "description": "Returns general ledger journal entries",
+        "tags": ["Finance"],
+        "parameters": [
+          {"name": "from_date", "in": "query", "schema": {"type": "string"}, "description": "Start date (YYYY-MM-DD)"},
+          {"name": "to_date",   "in": "query", "schema": {"type": "string"}, "description": "End date (YYYY-MM-DD)"},
+          {"name": "account",   "in": "query", "schema": {"type": "string"}, "description": "Filter by account code"}
+        ],
+        "responses": {"200": {"description": "Journal entries"}}
+      }
+    },
+    "/api/budgets": {
+      "get": {
+        "operationId": "list_budgets",
+        "summary": "List budgets",
+        "description": "Returns budget allocations and actuals by department and period",
+        "tags": ["Finance"],
+        "parameters": [
+          {"name": "year",       "in": "query", "schema": {"type": "integer"}, "description": "Budget year"},
+          {"name": "department", "in": "query", "schema": {"type": "string"},  "description": "Filter by department"}
+        ],
+        "responses": {"200": {"description": "Budget records"}}
+      }
+    },
+    "/api/purchase-orders": {
+      "get": {
+        "operationId": "list_purchase_orders",
+        "summary": "List purchase orders",
+        "description": "Returns purchase orders with vendor, items, amounts, and approval status",
+        "tags": ["Procurement"],
+        "parameters": [
+          {"name": "status",   "in": "query", "schema": {"type": "string"}, "description": "Filter by status (draft/pending/approved)"},
+          {"name": "supplier", "in": "query", "schema": {"type": "string"}, "description": "Filter by supplier ID"}
+        ],
+        "responses": {"200": {"description": "Purchase orders"}}
+      }
+    },
+    "/api/purchase-orders/{id}": {
+      "get": {
+        "operationId": "get_purchase_order",
+        "summary": "Get purchase order by ID",
+        "description": "Returns full purchase order details including line items",
+        "tags": ["Procurement"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}, "description": "Purchase order ID"}
+        ],
+        "responses": {"200": {"description": "Purchase order"}}
+      }
+    },
+    "/api/suppliers": {
+      "get": {
+        "operationId": "list_suppliers",
+        "summary": "List suppliers",
+        "description": "Returns supplier records with contact info and payment terms",
+        "tags": ["Procurement"],
+        "parameters": [
+          {"name": "search", "in": "query", "schema": {"type": "string"}, "description": "Search by supplier name"}
+        ],
+        "responses": {"200": {"description": "Supplier list"}}
+      }
+    }
+  }
+}

@@ -68,18 +68,34 @@ def _make_headers(auth_type: str, auth_config: dict, _bearer_override: str | Non
     return {}
 
 
-async def discover_spec(base_url: str, auth_type: str, auth_config: dict) -> dict | None:
+async def discover_spec(base_url: str, auth_type: str, auth_config: dict, spec_url: str | None = None) -> dict | None:
     """Try known spec paths and return the first valid OpenAPI spec found."""
     base_url = base_url.rstrip("/")
     bearer = None
     if auth_type == "jwt_login":
-        bearer = await _obtain_jwt(base_url, auth_config)
+        try:
+            bearer = await _obtain_jwt(base_url, auth_config)
+        except Exception:
+            pass  # spec endpoint may not need auth
     headers = _make_headers(auth_type, auth_config, bearer)
 
     async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:
-        for path in _SPEC_PATHS:
+        # 1. Try the explicit spec_url first (no auth needed for spec endpoints)
+        if spec_url:
             try:
-                resp = await client.get(f"{base_url}{path}", headers=headers)
+                resp = await client.get(spec_url)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "paths" in data or "swagger" in data or "openapi" in data:
+                        return {"spec": data, "spec_url": spec_url}
+            except Exception:
+                pass
+
+        # 2. Also try /api-docs.json — common but not in the standard list
+        extra_paths = ["/api-docs.json", "/api-docs/swagger.json"]
+        for path in extra_paths + _SPEC_PATHS:
+            try:
+                resp = await client.get(f"{base_url}{path}")
                 if resp.status_code == 200:
                     data = resp.json()
                     if "paths" in data or "swagger" in data or "openapi" in data:
