@@ -218,16 +218,26 @@ async def _sync_policy_and_register():
     await _register_with_agenttrust()
 
 
+_registered_with_at: bool = False
+
+
 async def _register_with_agenttrust():
+    global _registered_with_at
     enabled = integrations.all_enabled_tools()
     tools_payload = [t.to_dict() for _, t in enabled]
     if not tools_payload:
         return  # nothing to register — don't overwrite a previous valid registration
+
+    # Collect custom prompts from all integrations that have them
+    all_intg = integrations.get_all()
+    custom_prompts = [i.custom_prompt for i in all_intg if i.custom_prompt.strip()]
+
     payload = {
-        "api_url": settings.api_url or (integrations.get_all()[0].url if integrations.get_all() else ""),
+        "api_url": settings.api_url or (all_intg[0].url if all_intg else ""),
         "api_title": "Multi-integration Bridge",
         "bridge_url": settings.bridge_callback_url,
         "tools": tools_payload,
+        "custom_prompt": "\n\n".join(custom_prompts),
     }
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -237,6 +247,7 @@ async def _register_with_agenttrust():
                 headers={"Authorization": f"Bearer {await get_token()}"},
             )
             if resp.status_code in (200, 201):
+                _registered_with_at = True
                 print(f"[bridge] ✓ Registered {len(tools_payload)} tools with AgentTrust")
     except Exception as e:
         print(f"[bridge] Registration failed: {e}")
@@ -282,10 +293,19 @@ async def serve_spec(spec_name: str):
 async def status():
     all_intg = integrations.get_all()
     enabled_tools = integrations.all_enabled_tools()
+    # Aggregate URLs for display
+    api_urls = list({i.url for i in all_intg}) if all_intg else []
+    last_sync = max(
+        (i.last_sync for i in all_intg if i.last_sync), default=None
+    )
     return {
         "integrations": len(all_intg),
         "total_tools": sum(len(i.tools) for i in all_intg),
         "enabled_tools": len(enabled_tools),
+        "api_url": api_urls[0] if len(api_urls) == 1 else (", ".join(api_urls) if api_urls else "—"),
+        "api_title": all_intg[0].name if len(all_intg) == 1 else f"{len(all_intg)} integrations",
+        "last_sync": last_sync,
+        "registered_with_agenttrust": _registered_with_at,
         "tunnel_connected": tunnel.is_connected(),
         "policy_bundle_version": policy_cache.bundle_version(),
         "policy_loaded": policy_cache.is_loaded(),
@@ -411,6 +431,33 @@ async def set_sensitivity_flat(tool_name: str, body: SensitivityUpdate):
         raise HTTPException(404, "Tool not found")
     tool = integrations.set_tool_sensitivity(iid, tool_name, body.sensitivity)
     return tool.to_dict()
+
+
+class FlowNotesUpdate(BaseModel):
+    flow_notes: str = ""
+
+
+@app.post("/tools/{tool_name}/flow-notes")
+async def set_flow_notes_flat(tool_name: str, body: FlowNotesUpdate):
+    iid, _ = _find_tool(tool_name)
+    if not iid:
+        raise HTTPException(404, f"Tool '{tool_name}' not found")
+    tool = integrations.set_tool_flow_notes(iid, tool_name, body.flow_notes)
+    asyncio.create_task(_register_with_agenttrust())
+    return tool.to_dict()
+
+
+class CustomPromptUpdate(BaseModel):
+    custom_prompt: str = ""
+
+
+@app.post("/integrations/{integration_id}/custom-prompt")
+async def set_integration_custom_prompt(integration_id: str, body: CustomPromptUpdate):
+    intg = integrations.set_custom_prompt(integration_id, body.custom_prompt)
+    if not intg:
+        raise HTTPException(404, "Integration not found")
+    asyncio.create_task(_register_with_agenttrust())
+    return intg.to_dict()
 
 
 class TestRequest(BaseModel):

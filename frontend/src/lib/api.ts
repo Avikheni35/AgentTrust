@@ -169,6 +169,7 @@ export async function updateConnector(token: string, id: string, body: {
   auth_type?: string;
   auth_config?: Record<string, unknown>;
   sync_schedule?: string;
+  custom_prompt?: string;
   endpoint_groups?: {
     name: string; category: string; enabled: boolean;
     sensitivity: string; department?: string;

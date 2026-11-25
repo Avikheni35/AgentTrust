@@ -34,6 +34,7 @@ class Integration:
     enabled: bool = True
     last_sync: str | None = None
     tools: list[Tool] = field(default_factory=list)
+    custom_prompt: str = ""   # developer-authored LLM context appended to system prompt
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -93,12 +94,13 @@ def update_tools(integration_id: str, tools: list[Tool], last_sync: str):
     intg = _integrations.get(integration_id)
     if not intg:
         return
-    # Preserve user's enable/sensitivity settings for existing tools
+    # Preserve user settings (enabled, sensitivity, flow_notes) for existing tools
     existing = {t.name: t for t in intg.tools}
     for t in tools:
         if t.name in existing:
             t.enabled = existing[t.name].enabled
             t.sensitivity = existing[t.name].sensitivity
+            t.flow_notes = existing[t.name].flow_notes
     intg.tools = tools
     intg.last_sync = last_sync
     _save()
@@ -126,6 +128,27 @@ def set_tool_sensitivity(integration_id: str, tool_name: str, sensitivity: str) 
             _save()
             return t
     return None
+
+
+def set_tool_flow_notes(integration_id: str, tool_name: str, notes: str) -> Tool | None:
+    intg = _integrations.get(integration_id)
+    if not intg:
+        return None
+    for t in intg.tools:
+        if t.name == tool_name:
+            t.flow_notes = notes
+            _save()
+            return t
+    return None
+
+
+def set_custom_prompt(integration_id: str, prompt: str) -> Integration | None:
+    intg = _integrations.get(integration_id)
+    if not intg:
+        return None
+    intg.custom_prompt = prompt
+    _save()
+    return intg
 
 
 def remove(integration_id: str):

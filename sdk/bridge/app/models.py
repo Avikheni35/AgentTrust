@@ -22,6 +22,7 @@ class Tool:
     sensitivity: str = "internal"   # public | internal | confidential | restricted
     enabled: bool = True
     is_write: bool = False          # POST/PUT/PATCH/DELETE — disabled by default
+    flow_notes: str = ""            # developer hint to the LLM about how/when to call this tool
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -34,6 +35,7 @@ class Tool:
             "sensitivity": self.sensitivity,
             "enabled": self.enabled,
             "is_write": self.is_write,
+            "flow_notes": self.flow_notes,
         }
 
     @classmethod
@@ -49,4 +51,5 @@ class Tool:
             sensitivity=data.get("sensitivity", "internal"),
             enabled=data.get("enabled", True),
             is_write=data.get("is_write", False),
+            flow_notes=data.get("flow_notes", ""),
         )

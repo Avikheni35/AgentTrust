@@ -239,6 +239,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
   const [authType, setAuthType] = useState("api_key");
   const [authConfig, setAuthConfigEdit] = useState<Record<string, string>>({});
   const [groups, setGroups] = useState<{ id?: string; name: string; category: string; enabled: boolean; sensitivity: string; paths: string }[]>([]);
+  const [customPrompt, setCustomPrompt] = useState("");
 
   useEffect(() => {
     getConnector(token, connectorId).then((c) => {
@@ -255,6 +256,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
         sensitivity: g.sensitivity,
         paths: (g.endpoints as { path: string }[]).map((e) => e.path).join("\n"),
       })));
+      setCustomPrompt(((c as unknown as Record<string, unknown>).custom_prompt as string) ?? "");
       setLoading(false);
     }).catch(() => { setError("Failed to load connector"); setLoading(false); });
   }, [connectorId, token]); // eslint-disable-line
@@ -309,7 +311,7 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
           content_fields: ["name", "description", "amount", "status"],
         })),
       }));
-      await updateConnector(token, connectorId, { name, base_url: baseUrl, spec_url: specUrl || undefined, auth_type: authType, auth_config: authConfig, endpoint_groups });
+      await updateConnector(token, connectorId, { name, base_url: baseUrl, spec_url: specUrl || undefined, auth_type: authType, auth_config: authConfig, endpoint_groups, custom_prompt: customPrompt || undefined });
       onSaved();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
@@ -429,6 +431,21 @@ function EditConnectorModal({ token, connectorId, onClose, onSaved }: {
                   </div>
                 </div>
               )}
+
+              {/* Custom AI prompt */}
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">
+                  Custom AI prompt <span className="text-gray-400 font-normal normal-case">(appended to system prompt)</span>
+                </label>
+                <textarea
+                  rows={3}
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  placeholder={"Describe how to use this connector's tools together.\nExample: To create an invoice, call get_customers first to find the customer_id, then call post_invoices with that id."}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm font-mono outline-none focus:border-blue-500 resize-y"
+                />
+                <p className="text-xs text-gray-400 mt-1">The AI reads this on every query. Write operational rules: required call sequences, field conventions, what errors mean.</p>
+              </div>
 
               {/* Groups */}
               <div>

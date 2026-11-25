@@ -54,6 +54,7 @@ class ConnectorCreate(BaseModel):
     spec_url: str | None = None
     sync_schedule: str = "0 */6 * * *"
     endpoint_groups: list[EndpointGroupIn] = []
+    custom_prompt: str | None = None
 
 
 class ConnectorUpdate(BaseModel):
@@ -64,6 +65,7 @@ class ConnectorUpdate(BaseModel):
     spec_url: str | None = None
     sync_schedule: str | None = None
     endpoint_groups: list[EndpointGroupIn] | None = None  # replaces all groups when provided
+    custom_prompt: str | None = None
 
 
 class EndpointGroupUpdate(BaseModel):
@@ -182,6 +184,7 @@ async def create_connector(
         auth_config=body.auth_config,
         spec_url=body.spec_url,
         sync_schedule=body.sync_schedule,
+        custom_prompt=body.custom_prompt,
         created_by=user.email,
         status="idle",
     )
@@ -237,6 +240,7 @@ async def get_connector(
         "status": connector.status,
         "sync_schedule": connector.sync_schedule,
         "last_synced_at": connector.last_synced_at,
+        "custom_prompt": connector.custom_prompt or "",
         "created_by": connector.created_by,
         "created_at": connector.created_at,
         "endpoint_groups": [
@@ -282,6 +286,8 @@ async def update_connector(
         connector.sync_schedule = body.sync_schedule
     if body.spec_url is not None:
         connector.spec_url = body.spec_url
+    if body.custom_prompt is not None:
+        connector.custom_prompt = body.custom_prompt
 
     if body.endpoint_groups is not None:
         # Replace all groups

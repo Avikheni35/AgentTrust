@@ -93,11 +93,16 @@ def _tool_to_schema(tool: dict) -> dict:
         }
         if p.get("required"):
             required.append(p["name"])
+    # Append developer flow_notes to the tool description so the LLM sees them
+    description = tool.get("description", f"Call {tool['name']}")
+    flow_notes = (tool.get("flow_notes") or "").strip()
+    if flow_notes:
+        description = f"{description}. {flow_notes}"
     return {
         "type": "function",
         "function": {
             "name": tool["name"],
-            "description": tool.get("description", f"Call {tool['name']}"),
+            "description": description,
             "parameters": {
                 "type": "object",
                 "properties": properties,
@@ -114,8 +119,9 @@ async def _hybrid_query(
     bridge_tools: list[dict],
     tenant_id: str,
     today: str,
+    custom_prompt: str = "",
 ) -> tuple[str, list[Citation], list[str]]:
-    """RAG context + live bridge tools — agentic loop, max 3 tool calls."""
+    """RAG context + live bridge tools — agentic loop, max 6 tool call rounds."""
     from app.api.bridge_tunnel import call_via_tunnel
     async def proxy_tool_call(tid: str, name: str, args: dict) -> dict:
         return await call_via_tunnel(tid, name, args)
@@ -132,16 +138,16 @@ async def _hybrid_query(
     system_prompt = (
         f"Today's date is {today}.\n"
         "You are an AI assistant with access to both document knowledge and live API tools.\n"
-        "You can perform READ operations (fetch data, look up records) AND WRITE operations "
-        "(create orders, book tables, add items, update records) using the available tools.\n"
-        "When the user asks you to book, create, add, update, or perform any action — use the available tools to do it immediately. Do not ask for confirmation.\n"
+        "You can perform READ and WRITE operations using the available tools.\n"
+        "When the user requests an action — use the tools to do it immediately. Do not ask for confirmation.\n"
         "Do not refuse write operations; the policy layer has already approved the tools available to you.\n"
-        "Restaurant booking rules:\n"
-        "  - Book a table: call post_orders with table_id='<table_number>' (e.g. table_id='7' for table 7). Do NOT call get_tables first.\n"
-        "  - Add items: items require a menu_item_id — call get_menu_items to find the item's _id, then call post_orders_by_id_items with the order's _id and items=[{menu_item_id:'...', quantity:N}].\n"
-        "  - For book+items in one request: call get_menu_items and post_orders in the same turn (parallel), then call post_orders_by_id_items in the next turn.\n"
-        "  - After post_orders_by_id_items succeeds, give the user a confirmation message immediately. Do not call any more tools.\n\n"
-        "Sources (use these for context, cite as [1], [2], etc.):\n"
+        "When a tool call fails with a validation error, fix the params and retry once using data from earlier tool results.\n"
+        "Stop calling tools and give a final answer as soon as the action succeeds or clearly cannot be done.\n"
+    )
+    if custom_prompt:
+        system_prompt += f"\n{custom_prompt}\n"
+    system_prompt += (
+        "\nSources (use these for context, cite as [1], [2], etc.):\n"
         "Monetary fields ending in 'Cents' are integers in euro-cents — divide by 100 to show in €. "
         "All other monetary fields (floats) are already in €.\n\n"
         f"{context}"
@@ -363,12 +369,31 @@ async def query(
         llm = get_chat_model()
         bridge_tools = get_enabled_tools(user.tenant_id)
 
+        # Collect custom prompts: bridge-registered + connector DB
+        from app.api.bridge import get_bridge_custom_prompt
+        from app.db.models import Connector as _Connector
+        _prompt_parts: list[str] = []
+        _bp = get_bridge_custom_prompt(user.tenant_id)
+        if _bp:
+            _prompt_parts.append(_bp)
+        _cres = await db.execute(
+            select(_Connector).where(
+                _Connector.tenant_id == user.tenant_id,
+                _Connector.status != "disabled",
+            )
+        )
+        for _c in _cres.scalars().all():
+            if _c.custom_prompt:
+                _prompt_parts.append(_c.custom_prompt)
+        custom_prompt = "\n\n".join(_prompt_parts)
+
         if not chunks and not bridge_tools:
             answer = "No authorized sources were found for your question."
 
         elif bridge_tools:
             answer, citations, tool_calls_made = await _hybrid_query(
-                llm, body.question, chunks, bridge_tools, user.tenant_id, today
+                llm, body.question, chunks, bridge_tools, user.tenant_id, today,
+                custom_prompt=custom_prompt,
             )
 
         else:

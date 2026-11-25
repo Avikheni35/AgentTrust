@@ -16,14 +16,21 @@ router = APIRouter(prefix="/bridge", tags=["Bridge"])
 # ── In-memory tool registry ───────────────────────────────────────────────────
 # Keyed by tenant_id; populated by POST /v1/bridges/register (called by bridge on startup)
 _registered_tools: dict[str, list[dict]] = {}
+_registered_prompts: dict[str, str] = {}  # tenant_id → aggregated custom prompt from bridge
 
 
-def register_tools(tenant_id: str, tools: list[dict]):
+def register_tools(tenant_id: str, tools: list[dict], custom_prompt: str = ""):
     _registered_tools[tenant_id] = tools
+    if custom_prompt:
+        _registered_prompts[tenant_id] = custom_prompt
 
 
 def get_enabled_tools(tenant_id: str) -> list[dict]:
     return _registered_tools.get(tenant_id, [])
+
+
+def get_bridge_custom_prompt(tenant_id: str) -> str:
+    return _registered_prompts.get(tenant_id, "")
 
 
 class BridgeRegisterRequest(BaseModel):
@@ -31,6 +38,7 @@ class BridgeRegisterRequest(BaseModel):
     api_title: str = "Bridge"
     bridge_url: str = ""
     tools: list[dict] = []
+    custom_prompt: str = ""  # aggregated developer prompts from bridge integrations
 
 
 @router.post("/register")
@@ -39,7 +47,7 @@ async def register_bridge(
     user: UserContext = Depends(get_current_user),
 ):
     """Bridge calls this on startup to publish its enabled tools to the cloud."""
-    register_tools(user.tenant_id, body.tools)
+    register_tools(user.tenant_id, body.tools, body.custom_prompt)
     return {"registered": len(body.tools), "tenant_id": user.tenant_id}
 
 

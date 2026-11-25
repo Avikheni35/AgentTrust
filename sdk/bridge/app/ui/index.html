@@ -44,8 +44,36 @@
   .btn-primary:hover { background: #1d4ed8; }
   .btn-sm { padding: 4px 10px; font-size: 12px; }
 
+  /* Integration section */
+  .integration-section { margin-bottom: 28px; }
+  .integration-header { background: var(--surface); border: 1px solid var(--border);
+                        border-radius: var(--radius) var(--radius) 0 0;
+                        padding: 14px 18px; display: flex; gap: 12px; align-items: flex-start; }
+  .integration-name { font-weight: 600; font-size: 14px; }
+  .integration-url { font-size: 12px; color: var(--muted); font-family: monospace; }
+  .integration-body { border: 1px solid var(--border); border-top: none;
+                      border-radius: 0 0 var(--radius) var(--radius);
+                      background: var(--surface); }
+
+  /* Custom prompt panel */
+  .prompt-panel { padding: 14px 18px; border-bottom: 1px solid var(--border); }
+  .prompt-panel-header { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; cursor: pointer; }
+  .prompt-panel-header h3 { font-size: 12px; font-weight: 600; color: var(--muted);
+                             text-transform: uppercase; letter-spacing: .06em; }
+  .prompt-panel-header .chevron { font-size: 10px; color: var(--muted); transition: transform .2s; }
+  .prompt-panel-header.open .chevron { transform: rotate(90deg); }
+  .prompt-body { display: none; }
+  .prompt-body.open { display: block; }
+  .prompt-textarea { width: 100%; font-size: 12px; font-family: 'Courier New', monospace;
+                      border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+                      resize: vertical; min-height: 72px; color: var(--text);
+                      background: var(--bg); line-height: 1.5; }
+  .prompt-textarea:focus { outline: none; border-color: var(--primary); }
+  .prompt-hint { font-size: 11px; color: var(--muted); margin-top: 5px; line-height: 1.4; }
+
   /* Category section */
-  .category { margin-bottom: 20px; }
+  .category { padding: 0 18px 14px; }
+  .category:first-child { padding-top: 14px; }
   .category-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
   .category-name { font-weight: 600; font-size: 13px; text-transform: uppercase;
                    letter-spacing: .06em; color: var(--muted); }
@@ -95,6 +123,22 @@
   .s-internal { color: var(--primary); }
   .s-confidential { color: var(--amber); }
   .s-restricted { color: var(--red); }
+
+  /* Flow notes */
+  .flow-notes-row { margin-top: 10px; }
+  .flow-notes-toggle { font-size: 11px; color: var(--primary); cursor: pointer;
+                       display: inline-flex; align-items: center; gap: 4px;
+                       background: none; border: none; padding: 0; }
+  .flow-notes-toggle:hover { text-decoration: underline; }
+  .flow-notes-panel { display: none; margin-top: 6px; }
+  .flow-notes-panel.open { display: block; }
+  .flow-notes-input { width: 100%; font-size: 12px; font-family: 'Courier New', monospace;
+                       border: 1px solid var(--border); border-radius: 6px;
+                       padding: 6px 10px; resize: vertical; min-height: 56px;
+                       color: var(--text); background: var(--bg); }
+  .flow-notes-input:focus { outline: none; border-color: var(--primary); }
+  .flow-notes-hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .flow-notes-saved { font-size: 11px; color: var(--green); display: none; margin-left: 6px; }
 
   /* Test panel */
   .test-panel { margin-top: 12px; padding: 12px; background: var(--bg);
@@ -178,6 +222,7 @@
 
 <script>
 let allTools = {};
+let allIntegrations = {};
 
 async function loadStatus() {
   const s = await fetch('/status').then(r => r.json()).catch(() => null);
@@ -198,16 +243,26 @@ async function loadStatus() {
   } else {
     atEl.innerHTML = '<span class="dot amber"></span>Not registered';
     atEl.style.color = 'var(--amber)';
-    hdrEl.innerHTML = '<span class="dot amber"></span>Not connected to AgentTrust';
+    hdrEl.innerHTML = '<span class="dot amber"></span>Not registered with AgentTrust';
     hdrEl.style.color = '#fcd34d';
   }
 }
 
 async function loadTools() {
-  const data = await fetch('/tools').then(r => r.json()).catch(() => null);
+  const [data, intgData] = await Promise.all([
+    fetch('/tools').then(r => r.json()).catch(() => null),
+    fetch('/integrations').then(r => r.json()).catch(() => null),
+  ]);
   if (!data) return;
+
   allTools = {};
   Object.values(data.tools).flat().forEach(t => { allTools[t.name] = t; });
+
+  // Build integration index by name (tools are grouped by integration name)
+  allIntegrations = {};
+  if (intgData) {
+    intgData.integrations.forEach(i => { allIntegrations[i.name] = i; });
+  }
 
   const container = document.getElementById('tools-container');
   if (!Object.keys(allTools).length) {
@@ -219,33 +274,103 @@ async function loadTools() {
   }
 
   let html = '';
-  for (const [category, tools] of Object.entries(data.tools)) {
-    html += `<div class="category">
-      <div class="category-header">
-        <span class="category-name">${category}</span>
-        <span class="category-count">${tools.length}</span>
-      </div>`;
+  for (const [intgName, tools] of Object.entries(data.tools)) {
+    const intg = allIntegrations[intgName] || {};
+    const intgId = intg.id || '';
+    const customPrompt = intg.custom_prompt || '';
+    const promptOpen = customPrompt ? 'open' : '';
+
+    html += `<div class="integration-section">
+      <div class="integration-header">
+        <div style="flex:1">
+          <div class="integration-name">${intgName}</div>
+          <div class="integration-url">${intg.url || ''}</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+          <span style="font-size:11px;color:var(--muted)">${tools.length} tools</span>
+        </div>
+      </div>
+      <div class="integration-body">
+        <!-- Custom prompt panel -->
+        <div class="prompt-panel">
+          <div class="prompt-panel-header ${promptOpen}" onclick="togglePromptPanel('${intgId}', this)" style="cursor:pointer">
+            <span class="chevron">▶</span>
+            <h3>Custom AI prompt</h3>
+            <span style="font-size:11px;color:var(--muted);margin-left:4px">— operational hints for the LLM about this API</span>
+          </div>
+          <div class="prompt-body ${promptOpen}" id="prompt-body-${intgId}">
+            <textarea class="prompt-textarea" id="prompt-${intgId}"
+              placeholder="Describe how tools in this API should be used together. Example:&#10;To create an invoice: call get_customers first to find the customer ID, then post_invoices with that customer_id.&#10;Date fields use ISO 8601 format (YYYY-MM-DD)."
+              oninput="markPromptDirty('${intgId}')">${customPrompt}</textarea>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:6px">
+              <button class="btn btn-primary btn-sm" onclick="saveCustomPrompt('${intgId}')">Save prompt</button>
+              <span class="flow-notes-saved" id="prompt-saved-${intgId}">✓ Saved</span>
+            </div>
+            <div class="prompt-hint">This text is appended to the AI's system prompt. Write it from the AI's perspective: "To do X, call Y first, then Z."</div>
+          </div>
+        </div>
+        <!-- Tool cards by category -->`;
+
+    // Group tools by category
+    const byCategory = {};
     for (const tool of tools) {
-      html += renderTool(tool);
+      const cat = tool.category || 'general';
+      if (!byCategory[cat]) byCategory[cat] = [];
+      byCategory[cat].push(tool);
     }
-    html += '</div>';
+    for (const [category, catTools] of Object.entries(byCategory)) {
+      html += `<div class="category">
+        <div class="category-header">
+          <span class="category-name">${category}</span>
+          <span class="category-count">${catTools.length}</span>
+        </div>`;
+      for (const tool of catTools) {
+        html += renderTool(tool, intgId);
+      }
+      html += '</div>';
+    }
+    html += `</div></div>`;
   }
   container.innerHTML = html;
 }
 
-function renderTool(t) {
-  const paramSig = t.params
+function togglePromptPanel(intgId, headerEl) {
+  headerEl.classList.toggle('open');
+  const body = document.getElementById(`prompt-body-${intgId}`);
+  body.classList.toggle('open');
+}
+
+function markPromptDirty(intgId) {
+  const saved = document.getElementById(`prompt-saved-${intgId}`);
+  if (saved) saved.style.display = 'none';
+}
+
+async function saveCustomPrompt(intgId) {
+  const textarea = document.getElementById(`prompt-${intgId}`);
+  const saved = document.getElementById(`prompt-saved-${intgId}`);
+  if (!textarea) return;
+  await fetch(`/integrations/${intgId}/custom-prompt`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ custom_prompt: textarea.value }),
+  });
+  if (saved) { saved.style.display = 'inline'; }
+}
+
+function renderTool(t, intgId) {
+  const paramSig = (t.params || [])
     .filter(p => p.location !== 'body')
     .map(p => `${p.name}${p.required ? '' : '?'}`)
     .join(', ');
   const aiSees = `${t.name}(${paramSig})`;
-
   const sensitivityClass = { public: 's-public', internal: 's-internal',
     confidential: 's-confidential', restricted: 's-restricted' }[t.sensitivity] || '';
+  const flowNotes = t.flow_notes || '';
+  const hasNotes = flowNotes.trim().length > 0;
 
-  const paramInputs = t.params.map(p =>
+  const paramInputs = (t.params || []).map(p =>
     `<div class="param-row">
-      <span class="param-name">${p.name} <span style="color:#94a3b8">(${p.type})</span></span>
+      <span class="param-name">${p.name} <span style="color:#94a3b8">(${p.type || 'string'})</span></span>
       <input class="param-input" id="param-${t.name}-${p.name}"
              placeholder="${p.required ? 'required' : 'optional'}" />
     </div>`
@@ -274,6 +399,23 @@ function renderTool(t) {
           &nbsp;·&nbsp;
           <span>Calls: </span><code>${t.method} ${t.path}</code>
         </div>
+        <!-- Flow notes -->
+        <div class="flow-notes-row">
+          <button class="flow-notes-toggle" onclick="toggleFlowNotes('${t.name}', this)">
+            <span>${hasNotes ? '📝' : '+'}</span>
+            <span id="fn-btn-label-${t.name}">${hasNotes ? 'Edit flow notes' : 'Add flow notes'}</span>
+          </button>
+          <span class="flow-notes-saved" id="fn-saved-${t.name}">✓ Saved</span>
+          <div class="flow-notes-panel ${hasNotes ? 'open' : ''}" id="fn-panel-${t.name}">
+            <textarea class="flow-notes-input" id="fn-input-${t.name}"
+              placeholder="Describe how/when to call this tool. Example: Pass table_id as the table number string (e.g. '4'). After this succeeds, call post_orders_by_id_items with the returned _id."
+              oninput="markFlowNotesDirty('${t.name}')">${flowNotes}</textarea>
+            <div style="display:flex;align-items:center;gap:8px;margin-top:4px">
+              <button class="btn btn-primary btn-sm" onclick="saveFlowNotes('${t.name}')">Save notes</button>
+            </div>
+            <div class="flow-notes-hint">These notes are added to the tool's AI description — the LLM reads them when deciding how to call this tool.</div>
+          </div>
+        </div>
       </div>
       <div class="toggle-wrap">
         <label class="toggle">
@@ -293,6 +435,32 @@ function renderTool(t) {
       <div id="test-result-${t.name}"></div>
     </div>
   </div>`;
+}
+
+function toggleFlowNotes(name, btn) {
+  const panel = document.getElementById(`fn-panel-${name}`);
+  panel.classList.toggle('open');
+}
+
+function markFlowNotesDirty(name) {
+  const saved = document.getElementById(`fn-saved-${name}`);
+  if (saved) saved.style.display = 'none';
+}
+
+async function saveFlowNotes(name) {
+  const input = document.getElementById(`fn-input-${name}`);
+  const saved = document.getElementById(`fn-saved-${name}`);
+  const btnLabel = document.getElementById(`fn-btn-label-${name}`);
+  if (!input) return;
+  const notes = input.value.trim();
+  await fetch(`/tools/${name}/flow-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ flow_notes: notes }),
+  });
+  allTools[name] = { ...(allTools[name] || {}), flow_notes: notes };
+  if (saved) { saved.style.display = 'inline'; }
+  if (btnLabel) { btnLabel.textContent = notes ? 'Edit flow notes' : 'Add flow notes'; }
 }
 
 async function toggleTool(name, checkbox) {

@@ -392,6 +392,7 @@ class Connector(Base):
     status: Mapped[str] = mapped_column(String(50), default="idle")  # idle | syncing | error | active
     sync_schedule: Mapped[str] = mapped_column(String(50), default="0 */6 * * *")  # cron
     last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    custom_prompt: Mapped[str] = mapped_column(Text, nullable=True)  # appended to LLM system prompt
     created_by: Mapped[str] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
