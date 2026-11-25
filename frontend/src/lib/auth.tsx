@@ -124,23 +124,28 @@ function LoginScreen({ onSuccess }: { onSuccess: (token: string) => void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // After user types email and moves on, check which providers handle this domain
+  // After user types identifier and moves on, check which providers handle this domain
   async function handleEmailNext(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.includes("@")) return;
+    if (!email.trim()) return;
     setLoading(true);
     setError(null);
     try {
-      const domain = email.split("@")[1];
-      const res = await fetch(`/api/auth/providers/for-domain?domain=${encodeURIComponent(domain)}`);
-      const data = await res.json();
-      const providers: SSOProvider[] = data.providers ?? [];
-      const oidcProviders = providers.filter((p) => p.provider_type === "oidc");
-      const hasCredentialProvider = providers.some((p) => p.provider_type === "credential_delegation");
-
-      setSsoProviders(oidcProviders);
-      // Show password if there are no OIDC providers, or if credential delegation is available
-      setShowPasswordField(oidcProviders.length === 0 || hasCredentialProvider);
+      // Only do domain-based SSO lookup for email-format identifiers
+      if (email.includes("@")) {
+        const domain = email.split("@")[1];
+        const res = await fetch(`/api/auth/providers/for-domain?domain=${encodeURIComponent(domain)}`);
+        const data = await res.json();
+        const providers: SSOProvider[] = data.providers ?? [];
+        const oidcProviders = providers.filter((p) => p.provider_type === "oidc");
+        const hasCredentialProvider = providers.some((p) => p.provider_type === "credential_delegation");
+        setSsoProviders(oidcProviders);
+        setShowPasswordField(oidcProviders.length === 0 || hasCredentialProvider);
+      } else {
+        // Phone number or non-email identifier — go straight to password step
+        setSsoProviders([]);
+        setShowPasswordField(true);
+      }
       setStep("password");
     } catch {
       // On error (no providers configured), fall back to password
@@ -212,14 +217,14 @@ function LoginScreen({ onSuccess }: { onSuccess: (token: string) => void }) {
         {step === "email" && (
           <form onSubmit={handleEmailNext} className="space-y-4">
             <div className="space-y-1">
-              <label className="block text-xs font-medium text-slate-400">Work email</label>
+              <label className="block text-xs font-medium text-slate-400">Email or phone number</label>
               <input
-                type="email"
+                type="text"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
                 autoFocus
-                placeholder="you@company.com"
+                placeholder="you@company.com or 9876543210"
                 className="w-full rounded-lg bg-slate-800 border border-slate-700 px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
