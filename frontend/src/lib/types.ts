@@ -93,6 +93,22 @@ export interface ChatMessage {
   pending_question?: string;
 }
 
+export interface Agent {
+  id: string;
+  name: string;
+  version: string;
+  owner: string;
+  purpose: string;
+  allowed_tools: string[];
+  forbidden_actions: string[];
+  required_approvals: string[];
+  data_scope: string[];
+  risk_class: "low" | "medium" | "high";
+  max_tokens_per_call: number;
+  is_active: boolean;
+  created_at: string;
+}
+
 export interface AgentRun {
   run_id: string;
   status: string;
@@ -208,6 +224,22 @@ export interface BridgeTool {
   enabled: boolean;
   is_write: boolean;
   params?: { name: string; location: string; type: string; required: boolean; description: string }[];
+}
+
+export interface McpToken {
+  id: string;
+  name: string;
+  token_prefix: string;
+  created_by: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  is_active: boolean;
+  scopes: string[];
+  created_at: string;
+}
+
+export interface McpTokenCreated extends McpToken {
+  token: string;
 }
 
 export interface AuditEvent {

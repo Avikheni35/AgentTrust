@@ -65,5 +65,8 @@ class Settings(BaseSettings):
     default_chunk_overlap: int = 50
     max_retrieval_chunks: int = 8
 
+    # Prometheus scrape token — set to enable /api/metrics/prometheus (leave empty to disable)
+    prometheus_scrape_token: str = ""
+
 
 settings = Settings()

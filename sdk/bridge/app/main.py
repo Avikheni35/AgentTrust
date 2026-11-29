@@ -103,6 +103,8 @@ async def _pull_connectors_from_cloud() -> int:
                 intg_existing.auth.api_key_header = ac.get("header", intg_existing.auth.api_key_header)
             if c.get("sensitivity_map"):
                 _apply_sensitivity_map(c["id"], c["sensitivity_map"])
+            # Re-discover spec to pick up schema changes (e.g. array params)
+            await _discover_integration(c["id"])
             continue
         # Build auth from connector config stored in AgentTrust
         ac = c.get("auth_config") or {}

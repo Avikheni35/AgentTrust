@@ -3,8 +3,10 @@
 import clsx from "clsx";
 import {
   BarChart2,
+  Bot,
   ClipboardList,
   FileText,
+  Key,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -25,9 +27,11 @@ const nav = [
   { href: "/chat",       label: "Ask AI",      icon: MessageSquare },
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
+  { href: "/agents",     label: "Agents",       icon: Bot },
   { href: "/connectors", label: "Connectors",  icon: Unplug },
   { href: "/tools",      label: "Bridge Tools", icon: Wrench },
-  { href: "/identity-providers", label: "Identity",     icon: UserCheck },
+  { href: "/mcp-tokens",          label: "MCP Tokens",    icon: Key },
+  { href: "/identity-providers", label: "Identity",       icon: UserCheck },
   { href: "/authentication",     label: "Authentication", icon: KeyRound },
   { href: "/policies",        label: "Policies",       icon: ShieldAlert },
   { href: "/access-control", label: "Access Control", icon: ShieldOff },
@@ -47,8 +51,10 @@ export function Sidebar() {
 
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
+    if (href === "/agents") return canConnectors;
     if (href === "/connectors") return canConnectors;
     if (href === "/tools") return canConnectors;
+    if (href === "/mcp-tokens") return canPolicies;
     if (href === "/identity-providers") return canPolicies;
     if (href === "/authentication") return canPolicies;
     if (href === "/policies") return canPolicies;

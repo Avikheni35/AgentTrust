@@ -6,9 +6,10 @@ from typing import Any
 class ToolParam:
     name: str
     location: str          # query | path | body
-    type: str              # string | integer | number | boolean
+    type: str              # string | integer | number | boolean | array | object
     required: bool = False
     description: str = ""
+    items_type: str = "string"  # element type when type == "array"
 
 
 @dataclass

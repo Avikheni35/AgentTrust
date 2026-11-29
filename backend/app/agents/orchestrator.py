@@ -1,13 +1,16 @@
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import service as audit_service
 from app.auth.dependencies import UserContext
-from app.db.models import AgentRun
+from app.db.models import Agent, AgentRun
 from app.llm.providers import get_chat_model
 from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 from app.rag.retrieval import RetrievedChunk, retrieve
@@ -35,6 +38,9 @@ class AgentState:
         "created", "running", "awaiting_approval", "executing", "completed", "failed"
     ] = "created"
     error: str = ""
+    # Agent trust profile (populated in run_agent before graph execution)
+    allowed_tools: list[str] = field(default_factory=list)
+    tool_calls_made: list[dict] = field(default_factory=list)
 
 
 async def _node_retrieve(state: AgentState) -> AgentState:
@@ -59,26 +65,92 @@ async def _node_retrieve(state: AgentState) -> AgentState:
     return state
 
 
+def _bridge_tools_as_dicts(tenant_id: str, allowed_tools: list[str]) -> list[dict]:
+    """Return bridge tools as OpenAI-style function dicts for llm.bind_tools()."""
+    from app.api.bridge import get_enabled_tools
+    raw = get_enabled_tools(tenant_id)
+    if allowed_tools:
+        raw = [t for t in raw if t["name"] in allowed_tools]
+
+    scalar_map = {"integer": "integer", "number": "number", "boolean": "boolean", "object": "object"}
+    result = []
+    for t in raw:
+        props: dict = {}
+        required: list = []
+        for p in t.get("params", []):
+            pt = p.get("type", "string")
+            if pt == "array":
+                props[p["name"]] = {
+                    "type": "array",
+                    "items": {"type": p.get("items_type") or "string"},
+                    "description": p.get("description", ""),
+                }
+            else:
+                props[p["name"]] = {
+                    "type": scalar_map.get(pt, "string"),
+                    "description": p.get("description", ""),
+                }
+            if p.get("required"):
+                required.append(p["name"])
+        result.append({
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t.get("description", t["name"]),
+                "parameters": {"type": "object", "properties": props, "required": required},
+            },
+        })
+    return result
+
+
 async def _node_generate(state: AgentState) -> AgentState:
+    from app.api.bridge_tunnel import call_via_tunnel
+
+    # Build RAG context
     context_parts = []
     for i, chunk in enumerate(state.retrieved_chunks, start=1):
-        context_parts.append(f"[{i}] Source: {chunk.document_name} ({chunk.source_system})\n{chunk.content}")
+        context_parts.append(f"[{i}] {chunk.document_name} ({chunk.source_system})\n{chunk.content}")
+    rag_context = "\n\n".join(context_parts) if context_parts else ""
 
-    context = "\n\n".join(context_parts) if context_parts else "No authorized sources found."
+    # Build bridge tool definitions
+    tool_dicts = _bridge_tools_as_dicts(state.tenant_id, state.allowed_tools)
 
-    prompt = f"""You are an enterprise AI assistant. Answer the user's question using ONLY the provided sources.
-Cite each source by its number [1], [2], etc. If sources are insufficient, say so clearly.
+    system_content = "You are an enterprise AI assistant. Use the available tools to answer with live data."
+    if rag_context:
+        system_content += f"\n\nKnowledge base:\n{rag_context}"
 
-Sources:
-{context}
+    messages: list = [
+        SystemMessage(content=system_content),
+        HumanMessage(content=state.request),
+    ]
 
-Question: {state.request}
+    llm = get_chat_model()
+    if tool_dicts:
+        llm = llm.bind_tools(tool_dicts)
 
-Answer:"""
+    tool_calls_made: list[dict] = []
+    response = None
 
-    response = await get_chat_model().ainvoke(prompt)
-    state.answer = response.content
+    for _ in range(8):
+        response = await llm.ainvoke(messages)
+        messages.append(response)
 
+        tc_list = getattr(response, "tool_calls", None) or []
+        if not tc_list:
+            break
+
+        for tc in tc_list:
+            try:
+                raw = await call_via_tunnel(state.tenant_id, tc["name"], tc.get("args", {}))
+                content = json.dumps(raw.get("data") or {"error": raw.get("error")}, default=str)
+            except Exception as e:
+                content = json.dumps({"error": str(e)})
+
+            tool_calls_made.append({"tool": tc["name"], "args": tc.get("args", {}), "result": content})
+            messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+
+    state.answer = (response.content if response and hasattr(response, "content") else "") or ""
+    state.tool_calls_made = tool_calls_made
     state.citations = [
         {
             "id": i,
@@ -193,6 +265,11 @@ async def run_agent(
     request: str,
     planned_action: dict | None = None,
 ) -> AgentState:
+    # Load agent trust profile to get allowed_tools
+    result = await db.execute(select(Agent).where(Agent.id == agent_id))
+    agent = result.scalar_one_or_none()
+    allowed_tools = agent.allowed_tools if agent else []
+
     state = AgentState(
         run_id=run_id,
         tenant_id=user.tenant_id,
@@ -201,5 +278,6 @@ async def run_agent(
         request=request,
         db=db,
         planned_action=planned_action,
+        allowed_tools=allowed_tools,
     )
     return await agent_graph.ainvoke(state)

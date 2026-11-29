@@ -3,6 +3,7 @@ Executes a tool call against the client's API.
 Builds the HTTP request from tool definition + params, applies auth.
 Raw data never leaves this process.
 """
+import json
 import time
 from typing import Any
 
@@ -135,6 +136,12 @@ async def execute_tool(tool: Tool, params: dict[str, Any]) -> dict[str, Any]:
         elif p.location == "query":
             query_params[p.name] = value
         elif p.location == "body":
+            # Coerce string → list when the param is typed as array (Claude may pass JSON string)
+            if p.type == "array" and isinstance(value, str):
+                try:
+                    value = json.loads(value)
+                except (json.JSONDecodeError, ValueError):
+                    pass
             body_params[p.name] = value
 
     url = f"{base}{path}"

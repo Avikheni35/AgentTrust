@@ -123,11 +123,18 @@ def _tools_to_mcp() -> list[dict]:
         props: dict = {}
         required: list[str] = []
         for p in tool.params:
-            type_map = {"integer": "integer", "number": "number", "boolean": "boolean"}
-            props[p.name] = {
-                "type": type_map.get(p.type, "string"),
-                "description": p.description or p.name,
-            }
+            scalar_map = {"integer": "integer", "number": "number", "boolean": "boolean", "object": "object"}
+            if p.type == "array":
+                props[p.name] = {
+                    "type": "array",
+                    "items": {"type": getattr(p, "items_type", "string") or "string"},
+                    "description": p.description or p.name,
+                }
+            else:
+                props[p.name] = {
+                    "type": scalar_map.get(p.type, "string"),
+                    "description": p.description or p.name,
+                }
             if p.required:
                 required.append(p.name)
         mcp.append({

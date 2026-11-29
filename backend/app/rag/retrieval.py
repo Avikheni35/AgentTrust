@@ -4,6 +4,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import UserContext
+from app.config import settings
 from app.db.models import Document, DocumentChunk
 from app.llm.providers import embed_text
 

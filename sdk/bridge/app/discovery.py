@@ -87,12 +87,15 @@ def _extract_params(detail: dict) -> list[ToolParam]:
         props = schema.get("properties", {})
         required_body = schema.get("required", [])
         for prop_name, prop_schema in props.items():
+            param_type = prop_schema.get("type", "string")
+            items_type = prop_schema.get("items", {}).get("type", "string") if param_type == "array" else "string"
             params.append(ToolParam(
                 name=prop_name,
                 location="body",
-                type=prop_schema.get("type", "string"),
+                type=param_type,
                 required=prop_name in required_body,
                 description=prop_schema.get("description", ""),
+                items_type=items_type,
             ))
         if props:
             break

@@ -1,7 +1,10 @@
 """
 Bridge API — connector config endpoint + in-memory tool registry populated by
 the bridge tunnel when it registers its enabled tools.
+Tools are also cached in Redis so they survive backend restarts.
 """
+import json
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -14,19 +17,54 @@ from app.db.models import Connector, ConnectorEndpointGroup
 router = APIRouter(prefix="/bridge", tags=["Bridge"])
 
 # ── In-memory tool registry ───────────────────────────────────────────────────
-# Keyed by tenant_id; populated by POST /v1/bridges/register (called by bridge on startup)
 _registered_tools: dict[str, list[dict]] = {}
-_registered_prompts: dict[str, str] = {}  # tenant_id → aggregated custom prompt from bridge
+_registered_prompts: dict[str, str] = {}
+
+
+def _redis_tools_key(tenant_id: str) -> str:
+    return f"bridge:tools:{tenant_id}"
+
+
+def _redis_prompt_key(tenant_id: str) -> str:
+    return f"bridge:prompt:{tenant_id}"
 
 
 def register_tools(tenant_id: str, tools: list[dict], custom_prompt: str = ""):
     _registered_tools[tenant_id] = tools
     if custom_prompt:
         _registered_prompts[tenant_id] = custom_prompt
+    # Persist to Redis so tools survive backend restarts
+    try:
+        import redis as redis_lib
+        from app.config import settings
+        r = redis_lib.from_url(settings.redis_url, decode_responses=True)
+        r.set(_redis_tools_key(tenant_id), json.dumps(tools), ex=86400)
+        if custom_prompt:
+            r.set(_redis_prompt_key(tenant_id), custom_prompt, ex=86400)
+    except Exception:
+        pass  # Redis unavailable — in-memory only
 
 
 def get_enabled_tools(tenant_id: str) -> list[dict]:
-    return _registered_tools.get(tenant_id, [])
+    # Return from memory if available
+    if tenant_id in _registered_tools:
+        return _registered_tools[tenant_id]
+    # Fall back to Redis (backend restarted but bridge hasn't re-registered yet)
+    try:
+        import redis as redis_lib
+        from app.config import settings
+        r = redis_lib.from_url(settings.redis_url, decode_responses=True)
+        cached = r.get(_redis_tools_key(tenant_id))
+        if cached:
+            tools = json.loads(cached)
+            _registered_tools[tenant_id] = tools  # warm in-memory cache
+            prompt = r.get(_redis_prompt_key(tenant_id))
+            if prompt:
+                _registered_prompts[tenant_id] = prompt
+            return tools
+    except Exception:
+        pass
+    return []
 
 
 def get_bridge_custom_prompt(tenant_id: str) -> str:

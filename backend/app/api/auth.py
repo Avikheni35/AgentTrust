@@ -236,14 +236,14 @@ async def me(user: UserContext = Depends(get_current_user)):
 @router.post("/refresh", response_model=LoginResponse)
 async def refresh_token(user: UserContext = Depends(get_current_user)):
     """Re-issue a fresh JWT for the caller — existing token must still be valid."""
-    new_token = create_access_token({
-        "sub": user.user_id,
-        "email": user.email,
-        "roles": user.roles,
-        "tenant_id": user.tenant_id,
-        "department": user.department,
-        "region": user.region,
-    })
+    new_token = create_access_token(
+        user_id=user.user_id,
+        email=user.email,
+        roles=user.roles,
+        tenant_id=user.tenant_id,
+        department=user.department,
+        region=user.region,
+    )
     return LoginResponse(
         access_token=new_token,
         email=user.email,

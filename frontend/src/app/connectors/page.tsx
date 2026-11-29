@@ -1,7 +1,7 @@
 "use client";
 
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, ChevronUp, Loader2, Pencil, Plus, RefreshCw, Trash2, Unplug, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronUp, Copy, Loader2, Pencil, Plus, RefreshCw, Trash2, Unplug, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   createConnector,
@@ -35,6 +35,42 @@ const AUTH_LABELS: Record<string, string> = {
 const SENSITIVITY_OPTIONS = ["public", "internal", "confidential", "restricted"];
 
 type Step = "url" | "auth" | "discover" | "configure" | "done";
+
+function WebhookUrlRow({ connectorId }: { connectorId: string }) {
+  const [copied, setCopied] = useState(false);
+  const url =
+    typeof window !== "undefined"
+      ? `${window.location.origin}/api/connectors/${connectorId}/webhook`
+      : `/api/connectors/${connectorId}/webhook`;
+
+  function handleCopy() {
+    navigator.clipboard.writeText(url);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <code className="flex-1 rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-mono text-gray-700 truncate">
+        {url}
+      </code>
+      <button
+        onClick={handleCopy}
+        className="shrink-0 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-500 hover:bg-gray-100 flex items-center gap-1.5"
+      >
+        {copied ? (
+          <>
+            <Check className="h-3.5 w-3.5 text-green-600" /> Copied
+          </>
+        ) : (
+          <>
+            <Copy className="h-3.5 w-3.5" /> Copy
+          </>
+        )}
+      </button>
+    </div>
+  );
+}
 
 export default function ConnectorsPage() {
   const { token } = useAuth();
@@ -173,6 +209,12 @@ export default function ConnectorsPage() {
 
               {expandedId === c.id && (
                 <div className="border-t border-gray-100 px-5 py-4">
+                  {/* Webhook URL */}
+                  <div className="mb-4">
+                    <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5">Inbound Webhook</p>
+                    <p className="text-xs text-gray-400 mb-2">POST any JSON payload to this URL to push a record into the AI index in real time.</p>
+                    <WebhookUrlRow connectorId={c.id} />
+                  </div>
                   <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Sync History</p>
                   {!logs[c.id] ? (
                     <div className="flex items-center gap-2 text-xs text-gray-400"><Loader2 className="h-3 w-3 animate-spin" /> Loading...</div>

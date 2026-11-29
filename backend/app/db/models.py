@@ -434,3 +434,24 @@ class ConnectorSyncLog(Base):
     error: Mapped[str] = mapped_column(Text, nullable=True)
 
     connector: Mapped["Connector"] = relationship(back_populates="sync_logs")
+
+
+# ── MCPToken ──────────────────────────────────────────────────────────────────
+
+class MCPToken(Base):
+    """Long-lived opaque token for MCP gateway access (Claude Desktop, CI agents, etc.)."""
+    __tablename__ = "mcp_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)   # SHA-256 hex of plaintext
+    token_prefix: Mapped[str] = mapped_column(String(16), nullable=False) # first ~12 chars for display
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    scopes: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    tenant: Mapped["Tenant"] = relationship()

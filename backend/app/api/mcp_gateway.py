@@ -4,19 +4,23 @@ Any MCP-compatible AI — Claude Desktop, Cursor, LangChain, custom agents —
 can connect here and call tools in the client's network through the bridge tunnel.
 All calls go through the policy engine first.
 """
+import hashlib
 import json
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
+from sqlalchemy import or_, select
 
 from app.auth.dependencies import UserContext, get_current_user
 from app.api.bridge import get_enabled_tools
 from app.api.bridge_tunnel import call_via_tunnel, has_tunnel
 from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 from app.audit import service as audit_service
-from app.db.database import get_db
+from app.db.database import get_db, AsyncSessionLocal
+from app.db.models import Agent, MCPToken
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/mcp", tags=["MCP Gateway"])
@@ -29,11 +33,19 @@ def _tools_to_mcp(tools: list[dict]) -> list[dict]:
         props: dict = {}
         required: list[str] = []
         for p in t.get("params", []):
-            type_map = {"integer": "integer", "number": "number", "boolean": "boolean"}
-            props[p["name"]] = {
-                "type": type_map.get(p.get("type", "string"), "string"),
-                "description": p.get("description") or p["name"],
-            }
+            scalar_map = {"integer": "integer", "number": "number", "boolean": "boolean", "object": "object"}
+            param_type = p.get("type", "string")
+            if param_type == "array":
+                props[p["name"]] = {
+                    "type": "array",
+                    "items": {"type": p.get("items_type") or "string"},
+                    "description": p.get("description") or p["name"],
+                }
+            else:
+                props[p["name"]] = {
+                    "type": scalar_map.get(param_type, "string"),
+                    "description": p.get("description") or p["name"],
+                }
             if p.get("required"):
                 required.append(p["name"])
         mcp_tools.append({
@@ -71,14 +83,43 @@ async def mcp_endpoint(
     }
     """
     # Authenticate MCP token
-    token = authorization.replace("Bearer ", "").strip()
-    try:
-        from app.auth.dependencies import _validate_token
-        from app.db.database import AsyncSessionLocal
-        async with AsyncSessionLocal() as db:
-            user = await _validate_token(token, db)
-    except Exception:
-        return _rpc_error(body.get("id"), -32600, "Unauthorized")
+    raw_token = authorization.replace("Bearer ", "").strip()
+    user: UserContext | None = None
+
+    if raw_token.startswith("at_mcp_"):
+        # Opaque MCP token — look up hash in DB
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+        now = datetime.now(timezone.utc)
+        async with AsyncSessionLocal() as token_db:
+            result = await token_db.execute(
+                select(MCPToken).where(
+                    MCPToken.token_hash == token_hash,
+                    MCPToken.tenant_id == tenant_id,
+                    MCPToken.is_active == True,
+                    or_(MCPToken.expires_at == None, MCPToken.expires_at > now),
+                )
+            )
+            mcp_tok = result.scalar_one_or_none()
+            if not mcp_tok:
+                return _rpc_error(body.get("id"), -32600, "Unauthorized")
+            mcp_tok.last_used_at = now
+            await token_db.commit()
+            user = UserContext(
+                user_id=mcp_tok.id,
+                email=mcp_tok.created_by,
+                roles=["support_agent"],
+                tenant_id=mcp_tok.tenant_id,
+                department=None,
+                region=None,
+            )
+    else:
+        # Regular JWT path
+        try:
+            from app.auth.dependencies import _validate_token
+            async with AsyncSessionLocal() as jwt_db:
+                user = await _validate_token(raw_token, jwt_db)
+        except Exception:
+            return _rpc_error(body.get("id"), -32600, "Unauthorized")
 
     if user.tenant_id != tenant_id:
         return _rpc_error(body.get("id"), -32600, "Tenant mismatch")
@@ -105,15 +146,22 @@ async def mcp_endpoint(
     # ── tools/list ────────────────────────────────────────────────────────────
     if method == "tools/list":
         tools = get_enabled_tools(tenant_id)
+        mcp_tools = _tools_to_mcp(tools)
+        # Expose registered agents as callable tools
+        agent_tools = await _agents_to_mcp(tenant_id, db)
         return {
             "jsonrpc": "2.0", "id": req_id,
-            "result": {"tools": _tools_to_mcp(tools)},
+            "result": {"tools": mcp_tools + agent_tools},
         }
 
     # ── tools/call ────────────────────────────────────────────────────────────
     if method == "tools/call":
         tool_name = params.get("name")
         arguments = params.get("arguments", {})
+
+        # Agent tool call: agent__<slug>
+        if tool_name and tool_name.startswith("agent__"):
+            return await _run_agent_tool(tool_name, arguments, tenant_id, user, db, req_id)
 
         if not tool_name:
             return _rpc_error(req_id, -32602, "Missing tool name")
@@ -193,6 +241,91 @@ async def mcp_sse(
 
     return StreamingResponse(event_stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _agent_slug(name: str) -> str:
+    """Convert agent name to a safe MCP tool name: agent__<slug>"""
+    import re
+    return "agent__" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+async def _agents_to_mcp(tenant_id: str, db: AsyncSession) -> list[dict]:
+    """Return active agents as MCP tools named agent__<slug>."""
+    result = await db.execute(
+        select(Agent).where(Agent.tenant_id == tenant_id, Agent.is_active == True)
+    )
+    agents = result.scalars().all()
+    tools = []
+    for a in agents:
+        tools.append({
+            "name": _agent_slug(a.name),
+            "description": f"{a.purpose} (AgentTrust agent · risk: {a.risk_class})",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "request": {
+                        "type": "string",
+                        "description": "Natural-language instruction for the agent",
+                    },
+                    "planned_action": {
+                        "type": "string",
+                        "description": "Optional JSON string with action_data for policy evaluation",
+                    },
+                },
+                "required": ["request"],
+            },
+        })
+    return tools
+
+
+async def _run_agent_tool(
+    tool_name: str, arguments: dict, tenant_id: str,
+    user: UserContext, db: AsyncSession, req_id: Any,
+) -> dict:
+    """Execute an agent tool call through the LangGraph orchestrator."""
+    import re
+    from app.agents.orchestrator import run_agent as _run_agent
+
+    # Resolve agent by slug
+    result = await db.execute(
+        select(Agent).where(Agent.tenant_id == tenant_id, Agent.is_active == True)
+    )
+    agents = result.scalars().all()
+    agent = next((a for a in agents if _agent_slug(a.name) == tool_name), None)
+    if not agent:
+        return _rpc_error(req_id, -32602, f"Agent '{tool_name}' not found or inactive")
+
+    request_text = arguments.get("request", "")
+    planned_action_raw = arguments.get("planned_action")
+    planned_action = None
+    if planned_action_raw:
+        try:
+            planned_action = json.loads(planned_action_raw) if isinstance(planned_action_raw, str) else planned_action_raw
+        except Exception:
+            pass
+
+    try:
+        state = await _run_agent(
+            db=db,
+            run_id=str(uuid.uuid4()),
+            agent_id=agent.id,
+            user=user,
+            request=request_text,
+            planned_action=planned_action,
+        )
+        answer = state.get("answer") or ""
+        citations = state.get("citations", [])
+        status = state.get("status", "complete")
+        content = json.dumps({"answer": answer, "status": status, "citations": citations}, default=str)
+        return {
+            "jsonrpc": "2.0", "id": req_id,
+            "result": {
+                "content": [{"type": "text", "text": content}],
+                "isError": status not in ("complete", "await_approval"),
+            },
+        }
+    except Exception as e:
+        return _rpc_error(req_id, -32603, f"Agent execution failed: {e}")
 
 
 def _rpc_error(req_id: Any, code: int, message: str) -> dict:

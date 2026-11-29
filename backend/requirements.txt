@@ -48,6 +48,9 @@ python-dotenv==1.0.1
 # Rate limiting
 slowapi==0.1.9
 
+# Metrics export
+prometheus-client==0.21.1
+
 # SAML SSO
 pysaml2==7.5.0
 

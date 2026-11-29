@@ -29,6 +29,20 @@ class AgentCreate(BaseModel):
     max_tokens_per_call: int = 4000
 
 
+class AgentUpdate(BaseModel):
+    name: str | None = None
+    version: str | None = None
+    owner: str | None = None
+    purpose: str | None = None
+    allowed_tools: list[str] | None = None
+    forbidden_actions: list[str] | None = None
+    required_approvals: list[str] | None = None
+    data_scope: list[str] | None = None
+    risk_class: str | None = None
+    max_tokens_per_call: int | None = None
+    is_active: bool | None = None
+
+
 class AgentRunRequest(BaseModel):
     request: str
     planned_action: dict | None = None
@@ -87,6 +101,42 @@ async def get_agent(
     return agent
 
 
+@router.patch("/{agent_id}")
+async def update_agent(
+    agent_id: str,
+    body: AgentUpdate,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Agent).where(Agent.id == agent_id, Agent.tenant_id == user.tenant_id)
+    )
+    agent = result.scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    for field, value in body.model_dump(exclude_none=True).items():
+        setattr(agent, field, value)
+    await db.commit()
+    await db.refresh(agent)
+    return agent
+
+
+@router.delete("/{agent_id}", status_code=204)
+async def delete_agent(
+    agent_id: str,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(Agent).where(Agent.id == agent_id, Agent.tenant_id == user.tenant_id)
+    )
+    agent = result.scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    await db.delete(agent)
+    await db.commit()
+
+
 @router.post("/{agent_id}/run", response_model=AgentRunResponse)
 async def run(
     agent_id: str,
@@ -125,21 +175,21 @@ async def run(
         planned_action=body.planned_action,
     )
 
-    # Update run record
-    agent_run.status = state.status
-    agent_run.answer = state.answer
-    agent_run.citations = state.citations
+    # Update run record (LangGraph returns a dict, not an object)
+    agent_run.status = state.get("status", "complete")
+    agent_run.answer = state.get("answer")
+    agent_run.citations = state.get("citations", [])
     agent_run.completed_at = datetime.now(timezone.utc)
-    if state.error:
-        agent_run.error = state.error
+    if state.get("error"):
+        agent_run.error = state.get("error")
     await db.commit()
 
     return AgentRunResponse(
         run_id=run_id,
-        status=state.status,
-        answer=state.answer or None,
-        citations=state.citations,
-        approval_task_id=state.approval_task_id,
+        status=state.get("status", "complete"),
+        answer=state.get("answer") or None,
+        citations=state.get("citations", []),
+        approval_task_id=state.get("approval_task_id"),
     )
 
 

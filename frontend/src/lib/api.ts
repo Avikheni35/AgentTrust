@@ -1,4 +1,4 @@
-import type { ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, Document, IdentityProvider, QueryResponse } from "./types";
+import type { Agent, AgentRun, ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, Document, IdentityProvider, McpToken, McpTokenCreated, QueryResponse } from "./types";
 
 const BASE = "/api";
 
@@ -20,6 +20,7 @@ async function request<T>(
     const err = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(err.detail ?? "Request failed");
   }
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
 
@@ -274,6 +275,54 @@ export async function updatePolicyBundle(token: string, body: {
   return request("/policy-bundle", token, { method: "PUT", body: JSON.stringify(body) });
 }
 
+
+// ── Agents ────────────────────────────────────────────────────────────────────
+
+export async function listAgents(token: string): Promise<Agent[]> {
+  return request("/agents", token);
+}
+
+export async function createAgent(token: string, body: {
+  name: string; version?: string; owner: string; purpose: string;
+  allowed_tools?: string[]; forbidden_actions?: string[]; required_approvals?: string[];
+  data_scope?: string[]; risk_class?: string; max_tokens_per_call?: number;
+}): Promise<Agent> {
+  return request("/agents", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updateAgent(token: string, id: string, body: Partial<{
+  name: string; version: string; owner: string; purpose: string;
+  allowed_tools: string[]; forbidden_actions: string[]; required_approvals: string[];
+  data_scope: string[]; risk_class: string; max_tokens_per_call: number; is_active: boolean;
+}>): Promise<Agent> {
+  return request(`/agents/${id}`, token, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export async function deleteAgent(token: string, id: string): Promise<void> {
+  await request(`/agents/${id}`, token, { method: "DELETE" });
+}
+
+export async function runAgent(token: string, id: string, body: {
+  request: string; planned_action?: Record<string, unknown> | null;
+}): Promise<AgentRun> {
+  return request(`/agents/${id}/run`, token, { method: "POST", body: JSON.stringify(body) });
+}
+
+// ── MCP Tokens ────────────────────────────────────────────────────────────────
+
+export async function listMcpTokens(token: string): Promise<McpToken[]> {
+  return request("/mcp-tokens", token);
+}
+
+export async function createMcpToken(token: string, body: {
+  name: string; expires_at?: string | null; scopes?: string[];
+}): Promise<McpTokenCreated> {
+  return request("/mcp-tokens", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function revokeMcpToken(token: string, id: string): Promise<void> {
+  await request(`/mcp-tokens/${id}`, token, { method: "DELETE" });
+}
 
 // ── Audit ─────────────────────────────────────────────────────────────────────
 
