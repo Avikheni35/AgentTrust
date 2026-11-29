@@ -7,9 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.orchestrator import run_agent
+from app.audit import service as audit_service
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
 from app.db.models import Agent, AgentRun
+from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
@@ -150,6 +152,43 @@ async def run(
     agent = result.scalar_one_or_none()
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
+
+    # Policy check: can this user run this agent?
+    policy_result = await policy_evaluate(
+        db,
+        action="agent_run",
+        action_data={
+            "type": "agent_run",
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "risk_class": agent.risk_class,
+            "has_write_tools": any(
+                t.startswith(("post_", "put_", "patch_", "delete_"))
+                for t in (agent.allowed_tools or [])
+            ),
+        },
+        user=user,
+    )
+    if policy_result.decision == PolicyDecision.DENY:
+        await audit_service.write_event(
+            db, tenant_id=user.tenant_id, event_type="agent_run_denied",
+            user_id=user.user_id,
+            payload={"agent_id": agent_id, "policy": policy_result.policy_name, "reason": policy_result.reason},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied by policy '{policy_result.policy_name}': {policy_result.reason}",
+        )
+    if policy_result.decision == PolicyDecision.REQUIRE_APPROVAL:
+        await audit_service.write_event(
+            db, tenant_id=user.tenant_id, event_type="agent_run_pending_approval",
+            user_id=user.user_id,
+            payload={"agent_id": agent_id, "policy": policy_result.policy_name},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Running this agent requires approval from a {policy_result.approver_role}.",
+        )
 
     run_id = str(uuid.uuid4())
 

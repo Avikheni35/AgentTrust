@@ -105,6 +105,7 @@ AgentTrust now issues its own JWTs (`auth/jwt_service.py`) rather than requiring
 | Module | Purpose |
 |---|---|
 | `agents/orchestrator.py` | LangGraph state machine: retrieve → generate → policy_check → complete/await_approval |
+| `api/agents.py` | Register AI agents with trust profiles (`allowed_tools`, `forbidden_actions`, `risk_class`, `data_scope`); `POST /{id}/run` executes them through the orchestrator |
 | `api/` | FastAPI routers (auth, auth_adapters, auth_providers, identity_providers, bridge, bridge_tunnel, mcp_gateway, policy_bundle, query, connectors, documents, audit, approvals, metrics) |
 | `auth/jwt_service.py` | Issues and verifies AgentTrust JWTs (HS256); bcrypt password hashing |
 | `auth/oidc.py` | OIDC discovery, code exchange, role mapping for federated login |
@@ -127,20 +128,28 @@ AgentTrust now issues its own JWTs (`auth/jwt_service.py`) rather than requiring
 | `lib/types.ts` | Shared TypeScript types |
 | `components/` | Sidebar and shared UI components |
 
+### MCP gateway (cloud path)
+
+The backend exposes a hosted MCP endpoint directly at `POST /v1/mcp/{tenant_id}` (JSON-RPC 2.0) and `GET /v1/mcp/{tenant_id}/sse` (SSE keep-alive for Claude Desktop). MCP clients pointed at the hosted API use this path; every tool call passes through the policy engine before being forwarded to the bridge.
+
+Claude Desktop config for the hosted path:
+```json
+{
+  "mcpServers": {
+    "mycompany": {
+      "url": "https://api.agenttrust.io/v1/mcp/<tenant_id>",
+      "headers": { "Authorization": "Bearer <at_token>" }
+    }
+  }
+}
+```
+
 ### Bridge / MCP server (`sdk/bridge/`)
 
 A local sidecar process (port 7700) that:
-- Exposes a local **MCP server** at `/mcp` for Claude Desktop and other MCP clients
-- Acts as a secure proxy to backend connectors and tools
-- Accepts AgentTrust JWTs or Keycloak tokens in the `Authorization` header; falls back to anonymous
-
-Offline tokens are ideal for Claude Desktop config (they never expire):
-```
-POST http://localhost:8080/realms/agenttrust/protocol/openid-connect/token
-  client_id=agenttrust-frontend&grant_type=password&scope=offline_access
-  &username=<user>&password=<pass>
-→ use the refresh_token value directly as Bearer
-```
+- Exposes a local **MCP server** at `/mcp` for Claude Desktop and other MCP clients on the local network
+- Opens an **outbound-only WebSocket** to the backend at `/v1/bridge-tunnel` — no inbound firewall rules needed; the cloud routes tool calls down to the bridge via this tunnel
+- Accepts AgentTrust JWTs in the `Authorization` header, or per-employee credentials via `X-AT-Username` / `X-AT-Password` headers (the bridge exchanges these for a user-scoped JWT on each call)
 
 ### Adding a new API route
 
@@ -171,7 +180,7 @@ pytest                    # run all tests
 pytest tests/test_policy_engine.py -v   # single file
 ```
 
-Tests use SQLite in-memory — no database or Redis needed.
+Tests use SQLite in-memory — no database or Redis needed. Test files: `tests/test_policy_engine.py`, `tests/test_auth.py`, `tests/test_audit.py`.
 
 ### Database migrations (Alembic)
 
@@ -190,10 +199,6 @@ cd backend && alembic downgrade -1
 
 The baseline revision (`0001_baseline`) is a no-op — it marks the initial schema as already applied for existing installs.
 
-### Tests
-
-There are currently no automated tests in this repository.
-
 ### Key design constraints
 
 **Multi-tenancy**: every DB query must scope to `tenant_id`. The SQLAlchemy models all carry this field; never query without it.
@@ -206,6 +211,8 @@ There are currently no automated tests in this repository.
 
 **Connector sync**: `connectors/sync.py` handles pagination generically (cursor, page-based, offset-based) and re-indexes records into the RAG store. Auth types supported: `api_key`, `bearer`, `basic`, `oauth2`, `jwt_login`.
 
+**Anthropic embedding fallback**: when `LLM_PROVIDER=anthropic`, the LLM uses Claude but embeddings still route through OpenAI (Anthropic has no embedding API). `OPENAI_API_KEY` must be set even when using the Anthropic LLM provider.
+
 **Identity provider gating**: `auth/user_verification.py` runs on every authenticated request. If zero providers are configured, all users pass. If any provider is configured and rejects the user, the request is blocked with 403. Results are Redis-cached per `(provider_id, email)` for 5 minutes; invalidated when a provider is updated or deleted.
 
 ### Infrastructure
@@ -213,3 +220,4 @@ There are currently no automated tests in this repository.
 - **Keycloak** (`infrastructure/keycloak/`) — optional SSO; realm `agenttrust` with roles: `admin`, `support_agent`, `finance_controller`; no longer required for the core auth flow
 - **PostgreSQL + pgvector** — single database for all data including vector embeddings
 - **Redis** — session, policy, and identity-provider result caching
+- **Demo ERP** (`demo-erp/`) — mock FastAPI service (invoices, employees, customers, purchase orders, inventory, payroll) used to demonstrate bridge connector tool discovery

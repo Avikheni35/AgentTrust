@@ -295,6 +295,27 @@ async def _run_agent_tool(
     if not agent:
         return _rpc_error(req_id, -32602, f"Agent '{tool_name}' not found or inactive")
 
+    # Policy check: can this user run this agent?
+    policy_result = await policy_evaluate(db, action="agent_run", action_data={
+        "type": "agent_run",
+        "agent_id": agent.id,
+        "agent_name": agent.name,
+        "risk_class": agent.risk_class,
+        "has_write_tools": any(
+            t.startswith(("post_", "put_", "patch_", "delete_"))
+            for t in (agent.allowed_tools or [])
+        ),
+    }, user=user)
+    if policy_result.decision == PolicyDecision.DENY:
+        await audit_service.write_event(db, tenant_id=tenant_id, event_type="agent_run_denied",
+            user_id=user.user_id,
+            payload={"agent": tool_name, "policy": policy_result.policy_name, "reason": policy_result.reason})
+        return _rpc_error(req_id, -32603,
+            f"Access denied by policy '{policy_result.policy_name}': {policy_result.reason}")
+    if policy_result.decision == PolicyDecision.REQUIRE_APPROVAL:
+        return _rpc_error(req_id, -32603,
+            f"Running this agent requires approval from a {policy_result.approver_role}.")
+
     request_text = arguments.get("request", "")
     planned_action_raw = arguments.get("planned_action")
     planned_action = None
