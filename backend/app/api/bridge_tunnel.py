@@ -68,6 +68,78 @@ async def query_via_tunnel(
         _pending.pop(call_id, None)
 
 
+async def rag_query_via_tunnel(
+    tenant_id: str,
+    question: str,
+    user_context: dict,
+    top_k: int = 8,
+    source_systems: list[str] | None = None,
+    departments: list[str] | None = None,
+    timeout: int = 30,
+) -> list[dict]:
+    """Ask the bridge to search its local RAG store. Returns chunk dicts."""
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return []
+
+    call_id = str(uuid.uuid4())
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending[call_id] = future
+
+    try:
+        await ws.send_text(json.dumps({
+            "id": call_id,
+            "type": "rag_query",
+            "question": question,
+            "tenant_id": tenant_id,
+            "user_context": user_context,
+            "top_k": top_k,
+            "source_systems": source_systems,
+            "departments": departments,
+        }))
+        result = await asyncio.wait_for(future, timeout=timeout)
+        return result.get("chunks", [])
+    except asyncio.TimeoutError:
+        return []
+    except Exception:
+        return []
+    finally:
+        _pending.pop(call_id, None)
+
+
+async def rag_ingest_via_tunnel(
+    tenant_id: str,
+    chunks: list[dict],
+    timeout: int = 60,
+) -> dict:
+    """Send document chunks to the bridge for local embedding + storage."""
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return {"success": False, "error": "Bridge not connected", "chunks_created": 0}
+
+    call_id = str(uuid.uuid4())
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending[call_id] = future
+
+    try:
+        await ws.send_text(json.dumps({
+            "id": call_id,
+            "type": "rag_ingest",
+            "tenant_id": tenant_id,
+            "chunks": chunks,
+        }))
+        result = await asyncio.wait_for(future, timeout=timeout)
+        return result
+    except asyncio.TimeoutError:
+        return {"success": False, "error": "Bridge did not respond in time", "chunks_created": 0}
+    except Exception as e:
+        return {"success": False, "error": str(e), "chunks_created": 0}
+    finally:
+        _pending.pop(call_id, None)
+
+
 async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30) -> dict:
     """Send a tool call to the bridge via its tunnel. Returns the result."""
     ws = _tunnels.get(tenant_id)

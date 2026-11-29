@@ -111,6 +111,42 @@ async def run():
                                     tenant_id=request.get("tenant_id", "default"),
                                     approved_tool=request.get("approved_tool"),
                                 )
+
+                        elif msg_type == "rag_query":
+                            from . import local_rag
+                            ctx = request.get("user_context", {})
+                            chunks = local_rag.search_for_tenant(
+                                query=request.get("question", ""),
+                                tenant_id=request.get("tenant_id", "default"),
+                                user_roles=ctx.get("roles", []),
+                                user_region=ctx.get("region"),
+                                sensitivity_max=ctx.get("sensitivity_max", "restricted"),
+                                top_k=request.get("top_k", 8),
+                                source_systems=request.get("source_systems"),
+                                departments=request.get("departments"),
+                            )
+                            result = {"chunks": chunks}
+
+                        elif msg_type == "rag_ingest":
+                            from . import local_rag
+                            tenant_id = request.get("tenant_id", "default")
+                            created = 0
+                            for chunk in request.get("chunks", []):
+                                local_rag.add_text_chunk(
+                                    text=chunk.get("text", ""),
+                                    tenant_id=tenant_id,
+                                    source_system=chunk.get("source_system", ""),
+                                    document_name=chunk.get("document_name", ""),
+                                    sensitivity=chunk.get("sensitivity", "internal"),
+                                    department=chunk.get("department"),
+                                    region=chunk.get("region"),
+                                    access_roles=chunk.get("access_roles", []),
+                                    doc_id=chunk.get("doc_id"),
+                                    chunk_index=chunk.get("chunk_index", 0),
+                                )
+                                created += 1
+                            result = {"success": True, "chunks_created": created}
+
                         else:
                             # Standard tool call
                             tool_name = request.get("tool")

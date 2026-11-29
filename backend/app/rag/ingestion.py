@@ -1,18 +1,13 @@
 import io
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import Document, DocumentChunk
+from app.db.models import Document
 
-# Lazy client so provider can be swapped via LLM_PROVIDER env var
-def _openai_client():
-    from openai import AsyncOpenAI
-    return AsyncOpenAI(api_key=settings.openai_api_key)
 
 _splitter = RecursiveCharacterTextSplitter(
     chunk_size=settings.default_chunk_size,
@@ -38,15 +33,6 @@ def extract_text(file_bytes: bytes, file_type: str) -> str:
     return ""
 
 
-async def embed_texts(texts: list[str]) -> list[list[float]]:
-    response = await _openai_client().embeddings.create(
-        model=settings.openai_embedding_model,
-        input=texts,
-        dimensions=settings.openai_embedding_dimensions,
-    )
-    return [item.embedding for item in response.data]
-
-
 async def ingest_document(
     db: AsyncSession,
     tenant_id: str,
@@ -54,43 +40,43 @@ async def ingest_document(
     file_bytes: bytes,
     file_type_override: str | None = None,
 ) -> int:
+    from app.api.bridge_tunnel import has_tunnel, rag_ingest_via_tunnel
+
+    if not has_tunnel(tenant_id):
+        raise RuntimeError("Bridge is not connected — cannot index document. Start the AgentTrust Bridge and retry.")
+
     file_type = file_type_override or document.file_type or "txt"
     text = extract_text(file_bytes, file_type)
     if not text.strip():
         return 0
 
-    chunks = _splitter.split_text(text)
-    if not chunks:
+    raw_chunks = _splitter.split_text(text)
+    if not raw_chunks:
         return 0
 
-    # Embed in batches of 100 (OpenAI limit)
-    all_embeddings: list[list[float]] = []
-    for i in range(0, len(chunks), 100):
-        batch = chunks[i : i + 100]
-        embeddings = await embed_texts(batch)
-        all_embeddings.extend(embeddings)
-
-    chunk_objects = [
-        DocumentChunk(
-            tenant_id=tenant_id,
-            document_id=document.id,
-            chunk_index=idx,
-            content=content,
-            embedding=embedding,
-            sensitivity=document.sensitivity,
-            access_roles=document.access_roles,
-            department=document.department,
-            region=document.region,
-        )
-        for idx, (content, embedding) in enumerate(zip(chunks, all_embeddings))
+    chunks_payload = [
+        {
+            "text": chunk,
+            "doc_id": document.id,
+            "document_name": document.name,
+            "source_system": document.source_system or "upload",
+            "sensitivity": document.sensitivity or "internal",
+            "department": document.department,
+            "region": document.region,
+            "access_roles": document.access_roles or [],
+            "chunk_index": idx,
+        }
+        for idx, chunk in enumerate(raw_chunks)
     ]
 
-    db.add_all(chunk_objects)
-    document.chunk_count = len(chunk_objects)
+    result = await rag_ingest_via_tunnel(tenant_id, chunks_payload)
+    created = result.get("chunks_created", 0)
+
+    document.chunk_count = created
     document.indexed_at = datetime.now(timezone.utc)
     await db.commit()
 
-    return len(chunk_objects)
+    return created
 
 
 async def ingest_text(
@@ -100,53 +86,70 @@ async def ingest_text(
     text: str,
     db: AsyncSession,
     sensitivity: str = "internal",
+    department: str | None = None,
+    region: str | None = None,
+    access_roles: list[str] | None = None,
 ) -> int:
     """
-    Index an arbitrary text string directly into the RAG store.
+    Index an arbitrary text string into the bridge's local RAG store.
     Used by the webhook receiver and connector sync for non-file data.
-    Creates a synthetic Document record so the chunk is queryable.
+    Creates a Document metadata record in the cloud (no chunks stored here).
     """
+    from app.api.bridge_tunnel import has_tunnel, rag_ingest_via_tunnel
+
     if not text.strip():
         return 0
 
+    doc_id = str(uuid.uuid4())
     doc = Document(
-        id=str(uuid.uuid4()),
+        id=doc_id,
         tenant_id=tenant_id,
         name=title,
         file_type="txt",
         source_system=source_system,
         sensitivity=sensitivity,
-        access_roles=[],
-        department=None,
-        region=None,
+        access_roles=access_roles or [],
+        department=department,
+        region=region,
         chunk_count=0,
     )
     db.add(doc)
     await db.flush()
 
-    chunks = _splitter.split_text(text)
-    if not chunks:
+    raw_chunks = _splitter.split_text(text)
+    if not raw_chunks:
+        await db.commit()
         return 0
 
-    all_embeddings: list[list[float]] = []
-    for i in range(0, len(chunks), 100):
-        all_embeddings.extend(await embed_texts(chunks[i : i + 100]))
-
-    db.add_all([
-        DocumentChunk(
-            tenant_id=tenant_id,
-            document_id=doc.id,
-            chunk_index=idx,
-            content=content,
-            embedding=embedding,
-            sensitivity=sensitivity,
-            access_roles=[],
-            department=None,
-            region=None,
+    if not has_tunnel(tenant_id):
+        # Bridge unavailable — log and return; document metadata is saved
+        import logging
+        logging.getLogger(__name__).warning(
+            "Bridge not connected for tenant %s — text not indexed", tenant_id
         )
-        for idx, (content, embedding) in enumerate(zip(chunks, all_embeddings))
-    ])
-    doc.chunk_count = len(chunks)
+        doc.chunk_count = 0
+        await db.commit()
+        return 0
+
+    chunks_payload = [
+        {
+            "text": chunk,
+            "doc_id": doc_id,
+            "document_name": title,
+            "source_system": source_system,
+            "sensitivity": sensitivity,
+            "department": department,
+            "region": region,
+            "access_roles": access_roles or [],
+            "chunk_index": idx,
+        }
+        for idx, chunk in enumerate(raw_chunks)
+    ]
+
+    result = await rag_ingest_via_tunnel(tenant_id, chunks_payload)
+    created = result.get("chunks_created", 0)
+
+    doc.chunk_count = created
     doc.indexed_at = datetime.now(timezone.utc)
     await db.commit()
-    return len(chunks)
+    return created

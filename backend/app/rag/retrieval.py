@@ -1,12 +1,9 @@
 from dataclasses import dataclass
 
-from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.dependencies import UserContext
 from app.config import settings
-from app.db.models import Document, DocumentChunk
-from app.llm.providers import embed_text
 
 SENSITIVITY_RANK = {"public": 0, "internal": 1, "confidential": 2, "restricted": 3}
 
@@ -22,26 +19,6 @@ class RetrievedChunk:
     sensitivity: str
 
 
-async def embed_query(query: str) -> list[float]:
-    return await embed_text(query)
-
-
-def _user_can_access_chunk(chunk: DocumentChunk, user: UserContext) -> bool:
-    # Public chunks are always accessible
-    if chunk.sensitivity == "public":
-        return True
-
-    # Region check
-    if chunk.region and user.region and chunk.region != user.region:
-        return False
-
-    # Role check: if chunk has access_roles set, user must have at least one
-    if chunk.access_roles:
-        return bool(set(chunk.access_roles) & set(user.roles))
-
-    return True
-
-
 async def retrieve(
     db: AsyncSession,
     query: str,
@@ -51,90 +28,44 @@ async def retrieve(
     departments: list[str] | None = None,
 ) -> tuple[list[RetrievedChunk], int]:
     """
+    Retrieves relevant chunks from the bridge's local RAG store.
     Returns (permitted_chunks, filtered_count).
-    filtered_count is how many chunks were removed by permission filter.
+    filtered_count is always 0 — the bridge pre-filters by access control.
     """
+    from app.api.bridge_tunnel import has_tunnel, rag_query_via_tunnel
+
     top_k = top_k or settings.max_retrieval_chunks
-    query_embedding = await embed_query(query)
 
-    # Vector similarity search via pgvector
-    # We fetch more than top_k to account for permission filtering
-    fetch_k = top_k * 4
+    if not has_tunnel(user.tenant_id):
+        return [], 0
 
-    # Build optional filter clauses so NULL array params don't confuse asyncpg
-    extra_where = ""
-    params: dict = {
-        "embedding": str(query_embedding),
-        "tenant_id": user.tenant_id,
-        "fetch_k": fetch_k,
+    user_context = {
+        "roles": user.roles,
+        "region": user.region,
+        "sensitivity_max": "restricted",
     }
-    if source_systems is not None:
-        extra_where += " AND d.source_system = ANY(:source_systems)"
-        params["source_systems"] = source_systems
-    if departments is not None:
-        extra_where += " AND dc.department = ANY(:departments)"
-        params["departments"] = departments
 
-    stmt = text(f"""
-        SELECT
-            dc.id,
-            dc.document_id,
-            dc.content,
-            dc.sensitivity,
-            dc.access_roles,
-            dc.department,
-            dc.region,
-            dc.source_authority,
-            d.name AS document_name,
-            d.source_system,
-            1 - (dc.embedding <=> CAST(:embedding AS vector)) AS similarity
-        FROM document_chunks dc
-        JOIN documents d ON d.id = dc.document_id
-        WHERE dc.tenant_id = :tenant_id
-          AND d.tenant_id = :tenant_id
-          {extra_where}
-        ORDER BY dc.embedding <=> CAST(:embedding AS vector)
-        LIMIT :fetch_k
-    """)
+    raw_chunks = await rag_query_via_tunnel(
+        tenant_id=user.tenant_id,
+        question=query,
+        user_context=user_context,
+        top_k=top_k,
+        source_systems=source_systems,
+        departments=departments,
+    )
 
-    result = await db.execute(stmt, params)
-    rows = result.mappings().all()
+    chunks = [
+        RetrievedChunk(
+            chunk_id=c.get("chunk_id", ""),
+            document_id=c.get("document_id", ""),
+            document_name=c.get("document_name", ""),
+            source_system=c.get("source_system", ""),
+            content=c.get("content", ""),
+            similarity=float(c.get("similarity", 0.0)),
+            sensitivity=c.get("sensitivity", "internal"),
+        )
+        for c in raw_chunks
+        if float(c.get("similarity", 0.0)) >= 0.4
+    ]
 
-    permitted: list[RetrievedChunk] = []
-    filtered_count = 0
-
-    for row in rows:
-        # Permission filter
-        user_region = user.region
-        chunk_region = row["region"]
-        chunk_roles = row["access_roles"] or []
-        chunk_sensitivity = row["sensitivity"]
-
-        allowed = True
-        if chunk_sensitivity != "public":
-            if chunk_region and user_region and chunk_region != user_region:
-                allowed = False
-            elif chunk_roles and not (set(chunk_roles) & set(user.roles)):
-                allowed = False
-
-        if not allowed:
-            filtered_count += 1
-            continue
-
-        permitted.append(RetrievedChunk(
-            chunk_id=row["id"],
-            document_id=row["document_id"],
-            document_name=row["document_name"],
-            source_system=row["source_system"],
-            content=row["content"],
-            similarity=float(row["similarity"]),
-            sensitivity=chunk_sensitivity,
-        ))
-
-        if len(permitted) >= top_k:
-            break
-
-    # Sort by similarity × source_authority
-    permitted.sort(key=lambda c: c.similarity, reverse=True)
-
-    return permitted, filtered_count
+    return chunks, 0
