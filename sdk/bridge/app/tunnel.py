@@ -147,6 +147,17 @@ async def run():
                                 created += 1
                             result = {"success": True, "chunks_created": created}
 
+                        elif msg_type == "connector_sync":
+                            from .connector_sync import run_connector_sync
+                            result = await run_connector_sync(
+                                tenant_id=request.get("tenant_id", "default"),
+                                connector_id=request.get("connector_id", ""),
+                                base_url=request.get("base_url", ""),
+                                endpoint_groups=request.get("endpoint_groups", []),
+                                sensitivity=request.get("sensitivity", "internal"),
+                                department=request.get("department"),
+                            )
+
                         else:
                             # Standard tool call
                             tool_name = request.get("tool")

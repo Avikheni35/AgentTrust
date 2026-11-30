@@ -140,6 +140,42 @@ async def rag_ingest_via_tunnel(
         _pending.pop(call_id, None)
 
 
+async def connector_sync_via_tunnel(
+    tenant_id: str,
+    connector_id: str,
+    base_url: str,
+    endpoint_groups: list[dict],
+    timeout: int = 300,
+) -> dict:
+    """Ask bridge to sync a connector using its own local credentials."""
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return {"success": False, "error": "Bridge not connected", "records_indexed": 0}
+
+    call_id = str(uuid.uuid4())
+    loop = asyncio.get_event_loop()
+    future: asyncio.Future = loop.create_future()
+    _pending[call_id] = future
+
+    try:
+        await ws.send_text(json.dumps({
+            "id": call_id,
+            "type": "connector_sync",
+            "tenant_id": tenant_id,
+            "connector_id": connector_id,
+            "base_url": base_url,
+            "endpoint_groups": endpoint_groups,
+        }))
+        result = await asyncio.wait_for(future, timeout=timeout)
+        return result
+    except asyncio.TimeoutError:
+        return {"success": False, "error": "Bridge sync timed out", "records_indexed": 0}
+    except Exception as e:
+        return {"success": False, "error": str(e), "records_indexed": 0}
+    finally:
+        _pending.pop(call_id, None)
+
+
 async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30) -> dict:
     """Send a tool call to the bridge via its tunnel. Returns the result."""
     ws = _tunnels.get(tenant_id)
