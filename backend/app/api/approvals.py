@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -188,3 +188,37 @@ async def decide(
             comment=body.comment,
         )
     return {"task_id": task_id, "decision": body.decision, "status": "decided"}
+
+
+@router.post("/expire-overdue", status_code=200)
+async def expire_overdue_approvals(
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark all pending approval tasks past their SLA deadline as 'expired'.
+    Can be called manually or by a cron job."""
+    if "admin" not in user.roles:
+        raise HTTPException(status_code=403, detail="Admin role required")
+
+    now = datetime.now(timezone.utc)
+    result = await db.execute(
+        select(ApprovalTask).where(
+            ApprovalTask.tenant_id == user.tenant_id,
+            ApprovalTask.status == "pending",
+            ApprovalTask.sla_deadline.isnot(None),
+            ApprovalTask.sla_deadline < now,
+        )
+    )
+    expired_tasks = result.scalars().all()
+    for task in expired_tasks:
+        task.status = "expired"
+        task.decided_at = now
+        await audit_service.write_event(
+            db,
+            tenant_id=user.tenant_id,
+            event_type="approval_expired",
+            user_id=user.user_id,
+            payload={"task_id": task.id, "sla_deadline": task.sla_deadline.isoformat()},
+        )
+    await db.commit()
+    return {"expired": len(expired_tasks)}

@@ -11,7 +11,7 @@ from slowapi.util import get_remote_address
 from sqlalchemy import select
 
 from app.api import (
-    agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, connectors,
+    admin, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, connectors,
     documents, identity_providers, mcp_gateway, mcp_tokens, metrics, policies, policy_bundle, query, saml,
 )
 from app.auth.jwt_service import hash_password
@@ -99,6 +99,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(admin.router, prefix="/v1")
 app.include_router(auth.router, prefix="/v1")
 app.include_router(auth_adapters.router, prefix="/v1")
 app.include_router(auth_providers.router, prefix="/v1")
@@ -168,6 +169,14 @@ async def health():
     except Exception as exc:  # noqa: BLE001
         # LLM failure is a warning, not a hard outage (cached responses may still work)
         checks["llm"] = {"status": "warn", "provider": settings.llm_provider, "error": str(exc)}
+
+    # ── Bridge tunnels ─────────────────────────────────────────────────────────
+    from app.api.bridge_tunnel import _tunnels
+    checks["bridge"] = {
+        "status": "ok" if _tunnels else "warn",
+        "connected_tenants": len(_tunnels),
+        "tenant_ids": list(_tunnels.keys()),
+    }
 
     payload = {
         "status": "ok" if overall_ok else "degraded",

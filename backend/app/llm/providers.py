@@ -20,7 +20,7 @@ from __future__ import annotations
 from app.config import settings
 
 
-def get_chat_model():
+def get_chat_model(max_tokens: int | None = None):
     """Return a LangChain chat model for the configured LLM_PROVIDER."""
     provider = settings.llm_provider.lower()
 
@@ -30,6 +30,7 @@ def get_chat_model():
             model=settings.openai_llm_model,
             api_key=settings.openai_api_key,
             temperature=0,
+            max_tokens=max_tokens,
         )
 
     if provider == "azure_openai":
@@ -43,6 +44,7 @@ def get_chat_model():
             api_key=settings.azure_openai_api_key,
             api_version=settings.azure_openai_api_version,
             temperature=0,
+            max_tokens=max_tokens,
         )
 
     if provider == "anthropic":
@@ -54,6 +56,7 @@ def get_chat_model():
             model=settings.anthropic_model,
             api_key=settings.anthropic_api_key,
             temperature=0,
+            max_tokens=max_tokens,
         )
 
     if provider == "ollama":
@@ -65,6 +68,7 @@ def get_chat_model():
             model=settings.ollama_model,
             base_url=settings.ollama_base_url,
             temperature=0,
+            num_predict=max_tokens,
         )
 
     raise ValueError(

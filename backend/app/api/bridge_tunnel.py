@@ -69,8 +69,7 @@ async def query_via_tunnel(
         return None
 
     call_id = str(uuid.uuid4())
-    loop = asyncio.get_event_loop()
-    future: asyncio.Future = loop.create_future()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:
@@ -107,8 +106,7 @@ async def rag_query_via_tunnel(
         return []
 
     call_id = str(uuid.uuid4())
-    loop = asyncio.get_event_loop()
-    future: asyncio.Future = loop.create_future()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:
@@ -144,8 +142,7 @@ async def rag_ingest_via_tunnel(
         return {"success": False, "error": "Bridge not connected", "chunks_created": 0}
 
     call_id = str(uuid.uuid4())
-    loop = asyncio.get_event_loop()
-    future: asyncio.Future = loop.create_future()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:
@@ -179,8 +176,7 @@ async def connector_sync_via_tunnel(
         return {"success": False, "error": "Bridge not connected", "records_indexed": 0}
 
     call_id = str(uuid.uuid4())
-    loop = asyncio.get_event_loop()
-    future: asyncio.Future = loop.create_future()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:
@@ -210,8 +206,7 @@ async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int 
         return {"success": False, "error": "Bridge tunnel not connected for this tenant"}
 
     call_id = str(uuid.uuid4())
-    loop = asyncio.get_event_loop()
-    future: asyncio.Future = loop.create_future()
+    future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:

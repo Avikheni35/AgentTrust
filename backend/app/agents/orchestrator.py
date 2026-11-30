@@ -40,6 +40,7 @@ class AgentState:
     error: str = ""
     # Agent trust profile (populated in run_agent before graph execution)
     allowed_tools: list[str] = field(default_factory=list)
+    max_tokens_per_call: int = 4000
     tool_calls_made: list[dict] = field(default_factory=list)
 
 
@@ -124,7 +125,7 @@ async def _node_generate(state: AgentState) -> AgentState:
         HumanMessage(content=state.request),
     ]
 
-    llm = get_chat_model()
+    llm = get_chat_model(max_tokens=state.max_tokens_per_call)
     if tool_dicts:
         llm = llm.bind_tools(tool_dicts)
 
@@ -283,6 +284,7 @@ async def run_agent(
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     allowed_tools = agent.allowed_tools if agent else []
+    max_tokens = agent.max_tokens_per_call if agent else 4000
 
     state = AgentState(
         run_id=run_id,
@@ -293,5 +295,6 @@ async def run_agent(
         db=db,
         planned_action=planned_action,
         allowed_tools=allowed_tools,
+        max_tokens_per_call=max_tokens,
     )
     return await agent_graph.ainvoke(state)
