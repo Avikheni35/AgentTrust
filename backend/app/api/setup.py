@@ -152,6 +152,156 @@ async def complete_setup(body: SetupRequest, db: AsyncSession = Depends(get_db))
     }
 
 
+@router.get("/bridge-config")
+async def bridge_config(db: AsyncSession = Depends(get_db)):
+    """
+    Returns everything needed to run the bridge sidecar on the company's internal network.
+    Called by the setup wizard bridge step.
+    """
+    import secrets as _secrets
+    from app.api.bridge_tunnel import _tunnels
+
+    # Check if any bridge is currently connected
+    connected = "default" in _tunnels
+
+    # Try to find or create a bridge MCP token
+    from app.db.models import MCPToken
+    import hashlib
+    result = await db.execute(
+        select(MCPToken).where(
+            MCPToken.tenant_id == "default",
+            MCPToken.name == "Bridge Token",
+            MCPToken.is_active == True,
+        ).limit(1)
+    )
+    token_row = result.scalar_one_or_none()
+
+    if not token_row:
+        # Create a new bridge token
+        raw = "at_mcp_" + _secrets.token_hex(24)
+        token_hash = hashlib.sha256(raw.encode()).hexdigest()
+        token_row = MCPToken(
+            tenant_id="default",
+            name="Bridge Token",
+            token_hash=token_hash,
+            token_prefix=raw[:12],
+            created_by="setup",
+            is_active=True,
+            scopes=["bridge"],
+        )
+        db.add(token_row)
+        await db.commit()
+        # Return the plaintext token once — only time it's visible
+        bridge_token = raw
+    else:
+        # Token already exists — can't show plaintext again, show prefix only
+        bridge_token = None
+
+    # Get AgentTrust backend URL from settings
+    from app.config import settings
+    at_url = settings.api_base_url or "http://your-agenttrust-server:8000"
+
+    docker_cmd = f"""docker run -d --name agenttrust-bridge \\
+  -e AT_URL={at_url} \\
+  -e AT_TOKEN={bridge_token or "<your-bridge-token>"} \\
+  -e API_URL=http://your-internal-system \\
+  -e API_AUTH_TYPE=api_key \\
+  -e API_KEY=your-api-key \\
+  -e API_KEY_HEADER=X-API-Key \\
+  -e API_SPEC_URL=http://your-internal-system/at-manifest.json \\
+  -p 7700:7700 \\
+  agenttrust/bridge:latest"""
+
+    return {
+        "bridge_connected": connected,
+        "bridge_token": bridge_token,
+        "bridge_token_prefix": token_row.token_prefix,
+        "at_url": at_url,
+        "docker_command": docker_cmd,
+        "manifest_paths": ["/at-manifest.json", "/api/at-manifest.json"],
+        "note": bridge_token and "Save this token — it will not be shown again." or
+                "Bridge token already issued. Rotate it via MCP Tokens page if needed.",
+    }
+
+
+@router.get("/bridge-status")
+async def bridge_status():
+    """Real-time bridge connection status — polled by the setup wizard."""
+    from app.api.bridge_tunnel import _tunnels
+    return {
+        "connected": "default" in _tunnels,
+        "connected_tenants": list(_tunnels.keys()),
+    }
+
+
+@router.get("/tool-manifest/{industry}")
+async def download_tool_manifest(industry: str):
+    """
+    Download a starter AgentTrust tool manifest for the given industry.
+    Companies fill this in and serve it at /at-manifest.json on their system.
+    """
+    templates = {
+        "education": {
+            "agenttrust_manifest": "1.0",
+            "description": "School Management System — AgentTrust Tool Manifest",
+            "tools": [
+                {"name": "list_students", "description": "List all students with grade and section", "method": "GET", "path": "/api/students.php", "category": "students", "params": [{"name": "grade", "location": "query", "type": "string", "required": False}]},
+                {"name": "get_student", "description": "Get a single student by ID", "method": "GET", "path": "/api/students.php", "category": "students", "params": [{"name": "id", "location": "query", "type": "integer", "required": True}]},
+                {"name": "list_fee_defaulters", "description": "List students with unpaid fees", "method": "GET", "path": "/api/fees.php", "category": "fees", "params": [{"name": "paid", "location": "query", "type": "boolean", "required": False}]},
+                {"name": "get_attendance", "description": "Get attendance records for a class or student", "method": "GET", "path": "/api/attendance.php", "category": "attendance", "params": [{"name": "student_id", "location": "query", "type": "integer", "required": False}, {"name": "month", "location": "query", "type": "string", "required": False}]},
+                {"name": "list_exams", "description": "List upcoming exams and results", "method": "GET", "path": "/api/exams.php", "category": "exams", "params": []},
+                {"name": "send_notice", "description": "Send a notice to students or parents", "method": "POST", "path": "/api/notices.php", "category": "communication", "params": [{"name": "recipient_type", "location": "body", "type": "string", "required": True}, {"name": "message", "location": "body", "type": "string", "required": True}]},
+            ],
+        },
+        "healthcare": {
+            "agenttrust_manifest": "1.0",
+            "description": "Hospital Management System — AgentTrust Tool Manifest",
+            "tools": [
+                {"name": "search_patients", "description": "Search patients by name or ID", "method": "GET", "path": "/api/patients.php", "category": "patients", "params": [{"name": "query", "location": "query", "type": "string", "required": False}]},
+                {"name": "get_appointments", "description": "Get upcoming appointments", "method": "GET", "path": "/api/appointments.php", "category": "appointments", "params": [{"name": "date", "location": "query", "type": "string", "required": False}, {"name": "doctor_id", "location": "query", "type": "integer", "required": False}]},
+                {"name": "get_lab_reports", "description": "Get lab test reports for a patient", "method": "GET", "path": "/api/lab.php", "category": "lab", "params": [{"name": "patient_id", "location": "query", "type": "integer", "required": True}]},
+                {"name": "get_billing", "description": "Get billing records", "method": "GET", "path": "/api/billing.php", "category": "billing", "params": [{"name": "patient_id", "location": "query", "type": "integer", "required": False}]},
+                {"name": "book_appointment", "description": "Book a new appointment", "method": "POST", "path": "/api/appointments.php", "category": "appointments", "params": [{"name": "patient_id", "location": "body", "type": "integer", "required": True}, {"name": "doctor_id", "location": "body", "type": "integer", "required": True}, {"name": "date", "location": "body", "type": "string", "required": True}]},
+            ],
+        },
+        "finance": {
+            "agenttrust_manifest": "1.0",
+            "description": "Finance System — AgentTrust Tool Manifest",
+            "tools": [
+                {"name": "list_invoices", "description": "List invoices with status", "method": "GET", "path": "/api/invoices.php", "category": "invoices", "params": [{"name": "status", "location": "query", "type": "string", "required": False}]},
+                {"name": "list_payments", "description": "List recent payments", "method": "GET", "path": "/api/payments.php", "category": "payments", "params": [{"name": "from_date", "location": "query", "type": "string", "required": False}]},
+                {"name": "get_ledger", "description": "Get ledger entries for an account", "method": "GET", "path": "/api/ledger.php", "category": "accounting", "params": [{"name": "account_id", "location": "query", "type": "string", "required": True}]},
+                {"name": "approve_invoice", "description": "Approve an invoice for payment", "method": "POST", "path": "/api/invoices.php", "category": "invoices", "params": [{"name": "invoice_id", "location": "body", "type": "string", "required": True}, {"name": "action", "location": "body", "type": "string", "required": True}]},
+            ],
+        },
+        "retail": {
+            "agenttrust_manifest": "1.0",
+            "description": "Retail/ERP System — AgentTrust Tool Manifest",
+            "tools": [
+                {"name": "list_products", "description": "List products with stock levels", "method": "GET", "path": "/api/products.php", "category": "inventory", "params": [{"name": "category", "location": "query", "type": "string", "required": False}]},
+                {"name": "get_orders", "description": "Get recent customer orders", "method": "GET", "path": "/api/orders.php", "category": "orders", "params": [{"name": "status", "location": "query", "type": "string", "required": False}]},
+                {"name": "get_customers", "description": "Get customer list", "method": "GET", "path": "/api/customers.php", "category": "customers", "params": []},
+                {"name": "process_refund", "description": "Process a customer refund", "method": "POST", "path": "/api/refunds.php", "category": "orders", "params": [{"name": "order_id", "location": "body", "type": "string", "required": True}, {"name": "amount", "location": "body", "type": "number", "required": True}]},
+            ],
+        },
+        "general": {
+            "agenttrust_manifest": "1.0",
+            "description": "My System — AgentTrust Tool Manifest",
+            "tools": [
+                {"name": "list_records", "description": "List records from the main data source", "method": "GET", "path": "/api/records.php", "category": "data", "params": [{"name": "limit", "location": "query", "type": "integer", "required": False}]},
+                {"name": "get_record", "description": "Get a single record by ID", "method": "GET", "path": "/api/records.php", "category": "data", "params": [{"name": "id", "location": "query", "type": "string", "required": True}]},
+                {"name": "create_record", "description": "Create a new record", "method": "POST", "path": "/api/records.php", "category": "data", "params": [{"name": "data", "location": "body", "type": "object", "required": True}]},
+            ],
+        },
+    }
+    manifest = templates.get(industry, templates["general"])
+    from fastapi.responses import JSONResponse
+    return JSONResponse(
+        content=manifest,
+        headers={"Content-Disposition": f"attachment; filename=at-manifest-{industry}.json"},
+    )
+
+
 @router.get("/checklist")
 async def onboarding_checklist(db: AsyncSession = Depends(get_db)):
     """
@@ -184,11 +334,15 @@ async def onboarding_checklist(db: AsyncSession = Depends(get_db)):
     )
     user_count = len(user_count_result.scalars().all())
 
+    from app.api.bridge_tunnel import _tunnels
+    bridge_connected = bool(_tunnels)
+
     steps = [
         {"id": "setup",          "label": "Complete initial setup",         "done": tenant.setup_complete if tenant else False, "href": "/setup"},
         {"id": "connect_data",   "label": "Connect your first data source", "done": has_connector,     "href": "/connectors"},
         {"id": "index_data",     "label": "Index documents or records",     "done": has_document,      "href": "/documents"},
         {"id": "policies",       "label": "Review AI policies",             "done": has_policy,        "href": "/policies"},
+        {"id": "bridge",         "label": "Connect the bridge",             "done": bridge_connected,  "href": "/setup"},
         {"id": "invite_team",    "label": "Invite your team",               "done": user_count > 1,    "href": "/access-control"},
         {"id": "external_agent", "label": "Connect an external AI agent",   "done": has_external_agent,"href": "/external-agents"},
     ]
@@ -201,4 +355,5 @@ async def onboarding_checklist(db: AsyncSession = Depends(get_db)):
         "percent": int(completed / len(steps) * 100),
         "industry": tenant.industry if tenant else None,
         "company_name": tenant.name if tenant else "AgentTrust",
+        "bridge_connected": bridge_connected,
     }

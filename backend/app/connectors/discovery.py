@@ -20,6 +20,13 @@ _SPEC_PATHS = [
     "/swagger/v1/swagger.json",
 ]
 
+# AgentTrust manifest paths — simpler format for PHP/legacy systems
+_MANIFEST_PATHS = [
+    "/at-manifest.json",
+    "/api/at-manifest.json",
+    "/agenttrust-manifest.json",
+]
+
 _SKIP_CATEGORIES = {"auth", "health", "meta", "schema", "webhook", "internal"}
 
 
@@ -90,7 +97,18 @@ async def discover_spec(base_url: str, auth_type: str, auth_config: dict, spec_u
             except Exception:
                 pass
 
-        # 2. Also try /api-docs.json — common but not in the standard list
+        # 2. Try AgentTrust manifest format first (simpler, no Swagger needed)
+        for path in _MANIFEST_PATHS:
+            try:
+                resp = await client.get(f"{base_url}{path}")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "agenttrust_manifest" in data:
+                        return {"spec": data, "spec_url": f"{base_url}{path}", "__at_manifest__": True}
+            except Exception:
+                continue
+
+        # 3. Also try /api-docs.json — common but not in the standard list
         extra_paths = ["/api-docs.json", "/api-docs/swagger.json"]
         for path in extra_paths + _SPEC_PATHS:
             try:
@@ -102,6 +120,26 @@ async def discover_spec(base_url: str, auth_type: str, auth_config: dict, spec_u
             except Exception:
                 continue
     return None
+
+
+def manifest_to_groups(manifest: dict) -> list[dict]:
+    """Convert AT manifest to connector endpoint groups (same shape as group_endpoints returns)."""
+    from collections import defaultdict
+    by_category: dict[str, list] = defaultdict(list)
+    for tool in manifest.get("tools", []):
+        cat = tool.get("category", "general")
+        by_category[cat].append(tool.get("path", ""))
+
+    groups = []
+    for category, paths in by_category.items():
+        groups.append({
+            "name": category.replace("_", " ").title(),
+            "category": category,
+            "endpoints": paths,
+            "suggested_name_field": "id",
+            "suggested_content_fields": ["name", "title", "description"],
+        })
+    return groups
 
 
 def _summarise_spec(spec: dict) -> list[dict]:

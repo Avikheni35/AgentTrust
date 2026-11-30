@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from .config import settings
-from .discovery import fetch_spec, spec_to_tools
+from .discovery import fetch_spec, manifest_to_tools, spec_to_tools
 from .executor import execute_tool
 from . import integrations, tool_selector, local_rag, policy_cache, audit_sender, tunnel
 from .token_manager import get_token
@@ -205,9 +205,13 @@ async def _discover_integration(integration_id: str):
     if not spec:
         spec = await fetch_spec(intg.url)
     if not spec:
-        print(f"[bridge] No OpenAPI spec found for {intg.name}")
+        print(f"[bridge] No OpenAPI spec or AT manifest found for {intg.name}")
         return
-    tools = spec_to_tools(spec, prefix=intg.id)
+    # Route to correct parser based on format detected
+    if spec.get("__at_manifest__"):
+        tools = manifest_to_tools(spec)
+    else:
+        tools = spec_to_tools(spec, prefix=intg.id)
     update_tools(integration_id, tools, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
     print(f"[bridge] ✓ {intg.name}: {len(tools)} tools discovered")
     tool_selector.invalidate_all()

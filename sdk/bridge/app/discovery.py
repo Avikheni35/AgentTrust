@@ -1,6 +1,21 @@
 """
-Discovers OpenAPI spec from the target API and converts it to Tool definitions.
+Discovers OpenAPI spec OR AgentTrust tool manifest from the target API
+and converts it to Tool definitions.
 Runs entirely inside the client's network — spec never leaves.
+
+Supported formats:
+  1. OpenAPI 3.x / Swagger 2.x  — standard spec at /openapi.json etc.
+  2. AgentTrust Tool Manifest    — simpler format at /at-manifest.json
+     For PHP, .NET, legacy systems without Swagger. Example:
+     {
+       "agenttrust_manifest": "1.0",
+       "tools": [
+         { "name": "list_students", "description": "...",
+           "method": "GET", "path": "/students.php",
+           "category": "students",
+           "params": [{"name": "grade", "location": "query", "type": "string"}] }
+       ]
+     }
 """
 import re
 from typing import Any
@@ -15,6 +30,13 @@ _SPEC_PATHS = [
     "/api/openapi.json", "/api/swagger.json",
     "/v1/openapi.json", "/docs/openapi.json",
     "/swagger/v1/swagger.json",
+]
+
+# AgentTrust manifest paths — checked before OpenAPI paths
+_MANIFEST_PATHS = [
+    "/at-manifest.json",
+    "/api/at-manifest.json",
+    "/agenttrust-manifest.json",
 ]
 
 _WRITE_METHODS = {"post", "put", "patch", "delete"}
@@ -109,6 +131,36 @@ def _is_full_url(url: str) -> bool:
     return bool(p.path and p.path not in ("", "/"))
 
 
+def manifest_to_tools(manifest: dict) -> list[Tool]:
+    """Convert an AgentTrust tool manifest dict into Tool objects."""
+    tools: list[Tool] = []
+    for t in manifest.get("tools", []):
+        method = t.get("method", "GET").upper()
+        is_write = method in ("POST", "PUT", "PATCH", "DELETE")
+        params = [
+            ToolParam(
+                name=p.get("name", ""),
+                location=p.get("location", "query"),
+                type=p.get("type", "string"),
+                required=p.get("required", False),
+                description=p.get("description", ""),
+            )
+            for p in t.get("params", [])
+        ]
+        tools.append(Tool(
+            name=t.get("name", ""),
+            description=t.get("description", ""),
+            method=method,
+            path=t.get("path", ""),
+            params=params,
+            category=t.get("category", "general"),
+            sensitivity="confidential" if is_write else "internal",
+            enabled=not is_write,
+            is_write=is_write,
+        ))
+    return tools
+
+
 async def fetch_spec(base_url: str | None = None) -> dict | None:
     url = (base_url or settings.api_url).rstrip("/")
     if not url:
@@ -121,16 +173,29 @@ async def fetch_spec(base_url: str | None = None) -> dict | None:
                 resp = await client.get(url, headers=headers)
                 if resp.status_code == 200:
                     data = resp.json()
+                    # AgentTrust manifest format
+                    if "agenttrust_manifest" in data:
+                        return {"__at_manifest__": True, **data}
                     if "paths" in data or "openapi" in data or "swagger" in data:
                         return data
             except Exception:
                 pass
-            # If direct fetch failed, strip path and probe common paths
             from urllib.parse import urlparse
             p = urlparse(url)
             url = f"{p.scheme}://{p.netloc}"
 
-        # Probe common spec paths from the base URL
+        # Try AgentTrust manifest paths first (simpler format, no Swagger needed)
+        for path in _MANIFEST_PATHS:
+            try:
+                resp = await client.get(f"{url}{path}", headers=headers)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if "agenttrust_manifest" in data:
+                        return {"__at_manifest__": True, **data}
+            except Exception:
+                continue
+
+        # Then probe OpenAPI spec paths
         for path in _SPEC_PATHS:
             try:
                 resp = await client.get(f"{url}{path}", headers=headers)
