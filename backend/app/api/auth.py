@@ -108,7 +108,7 @@ async def _try_credential_providers(email: str, password: str, db: AsyncSession)
             from app.auth.oidc import map_roles
             resp_roles = map_roles(raw_roles, p.role_mapping or {}, p.default_roles or ["support_agent"])
             resp_dept = _resolve(data, p.department_claim) if p.department_claim else None
-            return {"email": resp_email, "roles": resp_roles, "department": resp_dept}
+            return {"email": resp_email, "roles": resp_roles, "department": resp_dept, "tenant_id": p.tenant_id}
         except Exception as exc:
             print(f"[auth] Provider '{p.name}' failed: {exc}")
             continue
@@ -136,7 +136,7 @@ async def _try_credential_providers(email: str, password: str, db: AsyncSession)
             resp_dept = (
                 _resolve(data, adapter.department_response_field) if adapter.department_response_field else None
             )
-            return {"email": resp_email, "roles": resp_roles, "department": resp_dept}
+            return {"email": resp_email, "roles": resp_roles, "department": resp_dept, "tenant_id": "default"}
         except Exception as exc:
             print(f"[auth] Adapter '{adapter.name}' failed: {exc}")
             continue
@@ -144,10 +144,12 @@ async def _try_credential_providers(email: str, password: str, db: AsyncSession)
     return None
 
 
-async def _get_or_provision_user(email: str, roles: list, department: str | None, db: AsyncSession) -> User:
+async def _get_or_provision_user(
+    email: str, roles: list, department: str | None, db: AsyncSession, tenant_id: str = "default"
+) -> User:
     """Get existing user or create one (auto-provisioning from external system)."""
     result = await db.execute(
-        select(User).where(User.email == email, User.tenant_id == "default")
+        select(User).where(User.email == email, User.tenant_id == tenant_id)
     )
     user = result.scalar_one_or_none()
     if user:
@@ -161,7 +163,7 @@ async def _get_or_provision_user(email: str, roles: list, department: str | None
 
     # First login — auto-provision
     user = User(
-        tenant_id="default",
+        tenant_id=tenant_id,
         email=email,
         roles=roles,
         department=department,
@@ -201,6 +203,7 @@ async def login(request: Request, body: LoginRequest, db: AsyncSession = Depends
             roles=claims["roles"],
             department=claims.get("department"),
             db=db,
+            tenant_id=claims.get("tenant_id", "default"),
         )
 
     t_result = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))

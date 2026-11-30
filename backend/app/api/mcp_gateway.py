@@ -228,8 +228,22 @@ async def mcp_endpoint(
 async def mcp_sse(
     tenant_id: str,
     authorization: str = Header(default=""),
+    db: AsyncSession = Depends(get_db),
 ):
     """SSE connection for MCP protocol (used by Claude Desktop)."""
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing authorization token")
+    try:
+        from app.auth.dependencies import _validate_token
+        user = await _validate_token(token, db)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    if user.tenant_id != tenant_id:
+        raise HTTPException(status_code=403, detail="Token tenant does not match requested tenant")
+
     async def event_stream():
         # Send server info
         yield f"data: {json.dumps({'type': 'endpoint', 'endpoint': f'/v1/mcp/{tenant_id}'})}\n\n"

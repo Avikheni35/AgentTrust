@@ -75,9 +75,11 @@ async def run_sync(connector_id: str, db: AsyncSession) -> ConnectorSyncLog:
         connector.status = "active"
         connector.last_synced_at = datetime.now(timezone.utc)
         log_entry.status = "success"
-        log_entry.records_synced = sync_result.get("records_indexed", 0)
+        total_indexed = sync_result.get("records_indexed", 0)
+        log_entry.records_synced = total_indexed
+        per_group = total_indexed // max(len(groups), 1)
         for g in groups:
-            g.record_count = sync_result.get("records_indexed", 0)
+            g.record_count = per_group
     else:
         connector.status = "error"
         log_entry.status = "failed"

@@ -36,7 +36,7 @@ async def _build_user_context(payload: dict, db: AsyncSession) -> UserContext:
         )
 
     return UserContext(
-        user_id=payload["sub"],
+        user_id=payload.get("sub", ""),
         tenant_id=tenant_id,
         email=email,
         roles=roles,

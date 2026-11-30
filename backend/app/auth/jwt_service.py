@@ -84,10 +84,10 @@ async def decode_token_for_tenant(token: str, db) -> dict:
         tenant_key = result.scalar_one_or_none()
 
     if tenant_key:
-        try:
-            return decode_token(token, tenant_key)
-        except _JWTError:
-            pass  # Fall through to global key (pre-migration token)
+        # Tenant has its own key — only accept tokens signed with that key.
+        # Do NOT fall back to global key; that would let a global-key-signed
+        # token bypass per-tenant isolation for tenants that have migrated.
+        return decode_token(token, tenant_key)
 
-    # Fallback: global key (pre-migration tokens, or tenants with no key yet)
+    # No per-tenant key yet — fall back to global key (pre-migration tenants)
     return decode_token(token, None)

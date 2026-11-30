@@ -121,8 +121,13 @@ async def decide(
     db: AsyncSession = Depends(get_db),
 ):
     # Normalise to verb form regardless of whether frontend sends past/present tense
-    decision = body.decision.rstrip("d").replace("escalat", "escalate")
-    if decision not in ("approve", "reject", "escalate"):
+    _decision_map = {
+        "approve": "approve", "approved": "approve",
+        "reject": "reject", "rejected": "reject",
+        "escalate": "escalate", "escalated": "escalate",
+    }
+    decision = _decision_map.get(body.decision.lower())
+    if decision is None:
         raise HTTPException(status_code=400, detail="decision must be approve, reject, or escalate")
 
     result = await db.execute(
