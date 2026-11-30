@@ -32,6 +32,10 @@ class Tenant(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Per-tenant JWT signing key — auto-generated on creation, stored encrypted at rest
+    jwt_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # HMAC secret shared with bridge to sign tunnel messages — prevents rogue tool calls if cloud is compromised
+    tunnel_hmac_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     users: Mapped[list["User"]] = relationship(back_populates="tenant")
@@ -214,7 +218,7 @@ class AuditEvent(Base):
     agent_id: Mapped[str] = mapped_column(String(36), nullable=True)
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     workflow: Mapped[str] = mapped_column(String(100), nullable=True)
-    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    payload: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
     previous_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
