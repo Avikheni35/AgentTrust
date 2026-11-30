@@ -1,4 +1,4 @@
-import type { Agent, AgentRun, ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, Document, IdentityProvider, McpToken, McpTokenCreated, QueryResponse } from "./types";
+import type { Agent, AgentRun, ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, CheckpointRecord, Document, ExternalAgent, IdentityProvider, McpToken, McpTokenCreated, QueryResponse } from "./types";
 
 const BASE = "/api";
 
@@ -415,4 +415,37 @@ export async function testIdentityProvider(
   email: string,
 ): Promise<{ email: string; provider: string; found: boolean; response_preview: unknown }> {
   return request(`/identity-providers/${id}/test?email=${encodeURIComponent(email)}`, token, { method: "POST" });
+}
+
+// ── External Agents ───────────────────────────────────────────────────────────
+
+export async function listExternalAgents(token: string): Promise<ExternalAgent[]> {
+  return request("/external-agents", token);
+}
+
+export async function createExternalAgent(token: string, body: Partial<ExternalAgent>): Promise<ExternalAgent & { callback_secret: string }> {
+  return request("/external-agents", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updateExternalAgent(token: string, id: string, body: Partial<ExternalAgent>): Promise<ExternalAgent> {
+  return request(`/external-agents/${id}`, token, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export async function deleteExternalAgent(token: string, id: string): Promise<void> {
+  await request(`/external-agents/${id}`, token, { method: "DELETE" });
+}
+
+export async function rotateAgentSecret(token: string, id: string): Promise<{ agent_id: string; callback_secret: string }> {
+  return request(`/external-agents/${id}/rotate-secret`, token, { method: "POST" });
+}
+
+// ── Checkpoints ───────────────────────────────────────────────────────────────
+
+export async function listCheckpoints(token: string, agentId?: string): Promise<CheckpointRecord[]> {
+  const qs = agentId ? `?agent_id=${agentId}` : "";
+  return request(`/checkpoint${qs}`, token);
+}
+
+export async function getCheckpoint(token: string, checkpointId: string): Promise<CheckpointRecord> {
+  return request(`/checkpoint/${checkpointId}`, token);
 }

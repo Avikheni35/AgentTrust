@@ -460,3 +460,69 @@ class MCPToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     tenant: Mapped["Tenant"] = relationship()
+
+
+# ── ExternalAgent ─────────────────────────────────────────────────────────────
+
+class ExternalAgent(Base):
+    """Registry of external AI agents that connect to AgentTrust as a policy checkpoint."""
+    __tablename__ = "external_agents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=True)
+    # AgentTrust can call this URL to trigger the agent (optional)
+    endpoint_url: Mapped[str] = mapped_column(String(1000), nullable=True)
+    # AgentTrust POSTs approval decisions here (optional)
+    callback_url: Mapped[str] = mapped_column(String(1000), nullable=True)
+    # HMAC-SHA256 signing secret for outbound callbacks so the agent can verify us
+    callback_secret: Mapped[str] = mapped_column(String(64), nullable=True)
+    # Auth config for calling the agent's endpoint
+    auth_type: Mapped[str] = mapped_column(String(50), default="bearer")  # bearer | api_key | none
+    auth_config: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    # Trust profile
+    risk_class: Mapped[str] = mapped_column(String(50), default="medium")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    checkpoints: Mapped[list["Checkpoint"]] = relationship(
+        back_populates="external_agent", cascade="all, delete-orphan"
+    )
+
+
+# ── Checkpoint ────────────────────────────────────────────────────────────────
+
+class Checkpoint(Base):
+    """Pre-action policy gate raised by an external agent before executing an action."""
+    __tablename__ = "checkpoints"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    external_agent_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("external_agents.id"), nullable=True
+    )
+    # Action being checked
+    action: Mapped[str] = mapped_column(String(255), nullable=False)
+    action_data: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    # User context supplied by the external agent
+    user_email: Mapped[str] = mapped_column(String(255), nullable=True)
+    user_role: Mapped[str] = mapped_column(String(100), nullable=True)
+    user_department: Mapped[str] = mapped_column(String(100), nullable=True)
+    # Policy outcome
+    decision: Mapped[str] = mapped_column(String(50), default="pending")  # allow | deny | pending
+    policy_id: Mapped[str] = mapped_column(String(36), nullable=True)
+    policy_name: Mapped[str] = mapped_column(String(255), nullable=True)
+    approver_role: Mapped[str] = mapped_column(String(100), nullable=True)
+    deny_reason: Mapped[str] = mapped_column(Text, nullable=True)
+    # Links to approval workflow when REQUIRE_APPROVAL
+    approval_task_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("approval_tasks.id"), nullable=True
+    )
+    # Whether the callback to the external agent has been sent
+    callback_sent: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    external_agent: Mapped["ExternalAgent"] = relationship(back_populates="checkpoints")

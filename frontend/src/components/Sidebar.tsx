@@ -9,6 +9,7 @@ import {
   Key,
   KeyRound,
   LayoutDashboard,
+  Link2,
   LogOut,
   MessageSquare,
   ShieldAlert,
@@ -27,8 +28,9 @@ const nav = [
   { href: "/chat",       label: "Ask AI",      icon: MessageSquare },
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
-  { href: "/agents",     label: "Agents",       icon: Bot },
-  { href: "/connectors", label: "Connectors",  icon: Unplug },
+  { href: "/agents",          label: "Agents",         icon: Bot },
+  { href: "/external-agents", label: "External Agents", icon: Link2 },
+  { href: "/connectors",      label: "Connectors",      icon: Unplug },
   { href: "/tools",      label: "Bridge Tools", icon: Wrench },
   { href: "/mcp-tokens",          label: "MCP Tokens",    icon: Key },
   { href: "/identity-providers", label: "Identity",       icon: UserCheck },
@@ -52,6 +54,7 @@ export function Sidebar() {
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
     if (href === "/agents") return canConnectors;
+    if (href === "/external-agents") return canConnectors;
     if (href === "/connectors") return canConnectors;
     if (href === "/tools") return canConnectors;
     if (href === "/mcp-tokens") return canPolicies;

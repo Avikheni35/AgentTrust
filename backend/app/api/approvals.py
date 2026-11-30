@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit import service as audit_service
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
-from app.db.models import ApprovalTask
+from app.db.models import ApprovalTask, Checkpoint, ExternalAgent
 from app.db.models import User
 from app.notifications.email import notify_approval_decided_email
 from app.notifications.webhook import notify_approval_decided
@@ -177,6 +177,31 @@ async def decide(
         requested_by=task.requested_by,
         comment=body.comment,
     )
+    # Notify linked checkpoint's external agent callback (if any)
+    cp_res = await db.execute(
+        select(Checkpoint).where(
+            Checkpoint.approval_task_id == task_id,
+            Checkpoint.tenant_id == user.tenant_id,
+        )
+    )
+    cp = cp_res.scalar_one_or_none()
+    if cp and not cp.callback_sent and cp.external_agent_id:
+        agent_res = await db.execute(
+            select(ExternalAgent).where(ExternalAgent.id == cp.external_agent_id)
+        )
+        ext_agent = agent_res.scalar_one_or_none()
+        if ext_agent:
+            from app.api.checkpoint import _send_callback
+            cp.decision = "allow" if decision == "approve" else "deny"
+            cp.decided_at = datetime.now(timezone.utc)
+            if cp.decision == "deny":
+                cp.deny_reason = body.comment or "Request rejected"
+            sent = await _send_callback(
+                ext_agent, cp.id, cp.decision, task_id, body.comment
+            )
+            cp.callback_sent = sent
+            await db.commit()
+
     # Email the original requester
     requester_res = await db.execute(
         select(User).where(User.email == task.requested_by, User.tenant_id == user.tenant_id)

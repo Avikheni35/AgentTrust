@@ -242,6 +242,35 @@ export interface McpTokenCreated extends McpToken {
   token: string;
 }
 
+export interface ExternalAgent {
+  id: string;
+  tenant_id: string;
+  name: string;
+  description: string | null;
+  endpoint_url: string | null;
+  callback_url: string | null;
+  has_callback_secret: boolean;
+  auth_type: string;
+  risk_class: "low" | "medium" | "high";
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string | null;
+  // only present on creation
+  callback_secret?: string;
+}
+
+export interface CheckpointRecord {
+  checkpoint_id: string;
+  external_agent_id: string | null;
+  action: string;
+  decision: "allow" | "deny" | "pending";
+  deny_reason?: string | null;
+  task_id: string | null;
+  user_email: string | null;
+  created_at: string | null;
+  decided_at: string | null;
+}
+
 export interface AuditEvent {
   id: string;
   run_id: string | null;

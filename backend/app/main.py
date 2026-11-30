@@ -11,8 +11,9 @@ from slowapi.util import get_remote_address
 from sqlalchemy import select
 
 from app.api import (
-    admin, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, connectors,
-    documents, identity_providers, mcp_gateway, mcp_tokens, metrics, policies, policy_bundle, query, saml,
+    admin, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, checkpoint,
+    connectors, documents, external_agents, identity_providers, mcp_gateway, mcp_tokens, metrics, policies,
+    policy_bundle, query, saml,
 )
 from app.auth.jwt_service import hash_password
 from app.config import settings
@@ -117,6 +118,8 @@ app.include_router(policies.router, prefix="/v1")
 app.include_router(identity_providers.router, prefix="/v1")
 app.include_router(saml.router, prefix="/v1")
 app.include_router(mcp_tokens.router, prefix="/v1")
+app.include_router(external_agents.router, prefix="/v1")
+app.include_router(checkpoint.router, prefix="/v1")
 app.include_router(metrics.router, prefix="/v1")
 
 
