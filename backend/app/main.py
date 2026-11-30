@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.api import (
     admin, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, checkpoint,
     connectors, documents, external_agents, identity_providers, mcp_gateway, mcp_tokens, metrics, policies,
-    policy_bundle, query, saml,
+    policy_bundle, query, saml, setup,
 )
 from app.auth.jwt_service import hash_password
 from app.config import settings
@@ -120,6 +120,7 @@ app.include_router(saml.router, prefix="/v1")
 app.include_router(mcp_tokens.router, prefix="/v1")
 app.include_router(external_agents.router, prefix="/v1")
 app.include_router(checkpoint.router, prefix="/v1")
+app.include_router(setup.router, prefix="/v1")
 app.include_router(metrics.router, prefix="/v1")
 
 

@@ -1,8 +1,51 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { getMetrics, type DashboardMetrics } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+
+interface ChecklistStep { id: string; label: string; done: boolean; href: string }
+interface Checklist { steps: ChecklistStep[]; completed: number; total: number; percent: number; company_name: string }
+
+function OnboardingChecklist({ token }: { token: string }) {
+  const [cl, setCl] = useState<Checklist | null>(null);
+
+  useEffect(() => {
+    fetch("/api/setup/checklist", { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.json()).then(setCl).catch(() => {});
+  }, [token]);
+
+  if (!cl || cl.percent === 100) return null;
+
+  return (
+    <div className="mb-6 rounded-xl border border-blue-200 bg-blue-50 p-5">
+      <div className="flex items-center justify-between mb-3">
+        <div>
+          <h2 className="text-sm font-semibold text-blue-900">Getting Started</h2>
+          <p className="text-xs text-blue-600">{cl.completed} of {cl.total} steps complete</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <div className="h-2 w-32 rounded-full bg-blue-200">
+            <div className="h-2 rounded-full bg-blue-600 transition-all" style={{ width: `${cl.percent}%` }} />
+          </div>
+          <span className="text-xs font-semibold text-blue-700">{cl.percent}%</span>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
+        {cl.steps.map(s => (
+          <Link key={s.id} href={s.href}
+            className={`flex items-center gap-2 rounded-lg px-3 py-2 text-xs transition-colors ${
+              s.done ? "bg-blue-100 text-blue-700 line-through opacity-60" : "bg-white text-slate-700 hover:bg-blue-100 border border-blue-100"
+            }`}>
+            <span>{s.done ? "✓" : "○"}</span>
+            {s.label}
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function DashboardPage() {
   const { token } = useAuth();
@@ -41,6 +84,8 @@ export default function DashboardPage() {
         <h1 className="text-xl font-semibold text-slate-900">Dashboard</h1>
         <span className="text-xs text-slate-400">Auto-refreshes every 30 s</span>
       </div>
+
+      {token && <OnboardingChecklist token={token} />}
 
       {/* KPI tiles */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
