@@ -72,7 +72,8 @@ async def update_bundle(
     body: BundleUpdate,
     user: UserContext = Depends(require_role("admin")),
 ):
-    """Admin updates the policy bundle. Changes take effect on next bridge sync."""
+    """Admin updates the policy bundle. Pushes changes to bridge immediately."""
+    from app.api.bridge_tunnel import push_policy_bundle
     current = _bundles.get(user.tenant_id, _DEFAULT_BUNDLE.copy())
 
     if body.role_access is not None:
@@ -93,6 +94,7 @@ async def update_bundle(
 
     current["version"] = current.get("version", 0) + 1
     _bundles[user.tenant_id] = current
+    await push_policy_bundle(user.tenant_id, current)
     return current
 
 
@@ -101,7 +103,8 @@ async def set_role_access(
     body: RoleAccessUpdate,
     user: UserContext = Depends(require_role("admin")),
 ):
-    """Quick endpoint to set a single role's max sensitivity level."""
+    """Quick endpoint to set a single role's max sensitivity level. Pushes to bridge immediately."""
+    from app.api.bridge_tunnel import push_policy_bundle
     if body.max_sensitivity not in _SENSITIVITY_LEVELS:
         from fastapi import HTTPException
         raise HTTPException(400, f"Must be one of: {_SENSITIVITY_LEVELS}")
@@ -110,6 +113,7 @@ async def set_role_access(
     bundle.setdefault("role_access", {})[body.role] = body.max_sensitivity
     bundle["version"] = bundle.get("version", 0) + 1
     _bundles[user.tenant_id] = bundle
+    await push_policy_bundle(user.tenant_id, bundle)
     return bundle
 
 

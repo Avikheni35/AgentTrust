@@ -26,19 +26,6 @@ const RISK_COLORS: Record<string, string> = {
   high: "bg-red-100 text-red-700",
 };
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function csvToArray(s: string): string[] {
-  return s
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean);
-}
-
-function arrayToCsv(arr: string[]): string {
-  return arr.join(", ");
-}
-
 // ── Run Modal ─────────────────────────────────────────────────────────────────
 
 function RunModal({
@@ -120,7 +107,7 @@ function RunModal({
               {result.answer && (
                 <div>
                   <p className="text-xs font-medium text-gray-500 mb-1">Answer</p>
-                  <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm text-gray-800 whitespace-pre-wrap">
+                  <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm text-gray-800 whitespace-pre-wrap max-h-80 overflow-y-auto">
                     {result.answer}
                   </div>
                 </div>
@@ -167,6 +154,70 @@ function RunModal({
 
 // ── Create / Edit Modal ───────────────────────────────────────────────────────
 
+// ── Multi-select tag picker ───────────────────────────────────────────────────
+
+function TagPicker({
+  label,
+  selected,
+  options,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  selected: string[];
+  options: string[];
+  onChange: (v: string[]) => void;
+  placeholder?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const filtered = options.filter(
+    (o) => o.toLowerCase().includes(search.toLowerCase()) && !selected.includes(o)
+  );
+  function toggle(item: string) {
+    onChange(selected.includes(item) ? selected.filter((s) => s !== item) : [...selected, item]);
+  }
+  return (
+    <div>
+      <label className="block text-xs font-medium text-gray-500 mb-1">{label}</label>
+      <div className="rounded-lg border border-gray-300 bg-white min-h-[38px] px-2 py-1.5 flex flex-wrap gap-1 cursor-text focus-within:border-blue-500"
+        onClick={() => setOpen(true)}>
+        {selected.map((s) => (
+          <span key={s} className="inline-flex items-center gap-1 bg-blue-100 text-blue-700 text-xs px-2 py-0.5 rounded-full">
+            {s}
+            <button type="button" onClick={(e) => { e.stopPropagation(); toggle(s); }} className="hover:text-blue-900">×</button>
+          </span>
+        ))}
+        <input
+          className="flex-1 min-w-[120px] text-sm outline-none bg-transparent"
+          placeholder={selected.length ? "" : placeholder}
+          value={search}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      </div>
+      {open && (filtered.length > 0 || search) && (
+        <div className="relative z-50">
+          <div className="absolute left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-lg border border-gray-200 bg-white shadow-lg">
+            {filtered.length === 0 && (
+              <div className="px-3 py-2 text-xs text-gray-400">No matches</div>
+            )}
+            {filtered.map((o) => (
+              <button key={o} type="button" onMouseDown={() => { toggle(o); setSearch(""); }}
+                className="w-full text-left px-3 py-2 text-sm hover:bg-blue-50 hover:text-blue-700">
+                {o}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ── Create / Edit Modal ───────────────────────────────────────────────────────
+
 function AgentModal({
   token,
   existing,
@@ -183,17 +234,32 @@ function AgentModal({
   const [owner, setOwner] = useState(existing?.owner ?? "");
   const [purpose, setPurpose] = useState(existing?.purpose ?? "");
   const [riskClass, setRiskClass] = useState<string>(existing?.risk_class ?? "medium");
-  const [allowedTools, setAllowedTools] = useState(arrayToCsv(existing?.allowed_tools ?? []));
-  const [forbiddenActions, setForbiddenActions] = useState(
-    arrayToCsv(existing?.forbidden_actions ?? [])
-  );
-  const [requiredApprovals, setRequiredApprovals] = useState(
-    arrayToCsv(existing?.required_approvals ?? [])
-  );
-  const [dataScope, setDataScope] = useState(arrayToCsv(existing?.data_scope ?? []));
+  const [allowedTools, setAllowedTools] = useState<string[]>(existing?.allowed_tools ?? []);
+  const [forbiddenActions, setForbiddenActions] = useState<string[]>(existing?.forbidden_actions ?? []);
+  const [requiredApprovals, setRequiredApprovals] = useState<string[]>(existing?.required_approvals ?? []);
+  const [dataScope, setDataScope] = useState<string[]>(existing?.data_scope ?? []);
   const [maxTokens, setMaxTokens] = useState(String(existing?.max_tokens_per_call ?? 4000));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [availableTools, setAvailableTools] = useState<string[]>([]);
+  const [availableScopes, setAvailableScopes] = useState<string[]>([]);
+
+  useEffect(() => {
+    fetch("/api/bridge/status", { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.json())
+      .then(d => {
+        const tools: string[] = (d.tools ?? []).map((t: { name: string }) => t.name);
+        setAvailableTools(tools);
+        // derive scopes from tool name prefixes (e.g. "get_order" → "orders")
+        const categories = [...new Set(
+          (d.tools ?? []).map((t: { category?: string; name: string }) =>
+            t.category ?? t.name.replace(/^(get|list|create|update|delete|post|put|patch)_?/, "").split("_")[0]
+          ).filter(Boolean)
+        )] as string[];
+        setAvailableScopes(categories);
+      })
+      .catch(() => {});
+  }, [token]);
 
   async function handleSave() {
     if (!name.trim() || !owner.trim() || !purpose.trim()) {
@@ -208,10 +274,10 @@ function AgentModal({
       owner: owner.trim(),
       purpose: purpose.trim(),
       risk_class: riskClass,
-      allowed_tools: csvToArray(allowedTools),
-      forbidden_actions: csvToArray(forbiddenActions),
-      required_approvals: csvToArray(requiredApprovals),
-      data_scope: csvToArray(dataScope),
+      allowed_tools: allowedTools,
+      forbidden_actions: forbiddenActions,
+      required_approvals: requiredApprovals,
+      data_scope: dataScope,
       max_tokens_per_call: parseInt(maxTokens) || 4000,
     };
     try {
@@ -321,57 +387,37 @@ function AgentModal({
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Allowed Tools{" "}
-              <span className="text-gray-400 font-normal">(comma-separated)</span>
-            </label>
-            <input
-              value={allowedTools}
-              onChange={(e) => setAllowedTools(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
-              placeholder="get_invoice, approve_payment"
-            />
-          </div>
+          <TagPicker
+            label="Allowed Tools"
+            selected={allowedTools}
+            options={availableTools}
+            onChange={setAllowedTools}
+            placeholder={availableTools.length ? "Search and select tools…" : "Type a tool name…"}
+          />
 
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Forbidden Actions{" "}
-              <span className="text-gray-400 font-normal">(comma-separated)</span>
-            </label>
-            <input
-              value={forbiddenActions}
-              onChange={(e) => setForbiddenActions(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
-              placeholder="delete_record, bulk_export"
-            />
-          </div>
+          <TagPicker
+            label="Forbidden Actions"
+            selected={forbiddenActions}
+            options={availableTools}
+            onChange={setForbiddenActions}
+            placeholder={availableTools.length ? "Search and select actions to block…" : "Type an action name…"}
+          />
 
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Required Approvals{" "}
-              <span className="text-gray-400 font-normal">(comma-separated actions)</span>
-            </label>
-            <input
-              value={requiredApprovals}
-              onChange={(e) => setRequiredApprovals(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
-              placeholder="approve_payment"
-            />
-          </div>
+          <TagPicker
+            label="Required Approvals"
+            selected={requiredApprovals}
+            options={allowedTools.length ? allowedTools : availableTools}
+            onChange={setRequiredApprovals}
+            placeholder="Select from allowed tools…"
+          />
 
-          <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1">
-              Data Scope{" "}
-              <span className="text-gray-400 font-normal">(comma-separated)</span>
-            </label>
-            <input
-              value={dataScope}
-              onChange={(e) => setDataScope(e.target.value)}
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500"
-              placeholder="finance, invoices"
-            />
-          </div>
+          <TagPicker
+            label="Data Scope"
+            selected={dataScope}
+            options={availableScopes}
+            onChange={setDataScope}
+            placeholder={availableScopes.length ? "Search categories…" : "Type a scope…"}
+          />
         </div>
 
         <div className="flex items-center justify-end gap-3 border-t border-gray-100 px-6 py-4">

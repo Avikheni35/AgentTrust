@@ -40,6 +40,7 @@ class AgentState:
     error: str = ""
     # Agent trust profile (populated in run_agent before graph execution)
     allowed_tools: list[str] = field(default_factory=list)
+    forbidden_actions: list[str] = field(default_factory=list)
     max_tokens_per_call: int = 4000
     tool_calls_made: list[dict] = field(default_factory=list)
 
@@ -116,7 +117,32 @@ async def _node_generate(state: AgentState) -> AgentState:
     # Build bridge tool definitions
     tool_dicts = _bridge_tools_as_dicts(state.tenant_id, state.allowed_tools)
 
-    system_content = "You are an enterprise AI assistant. Use the available tools to answer with live data."
+    # Trust profile constraints for the LLM
+    trust_lines = [
+        "You are an enterprise AI assistant operating under a strict trust profile.",
+        "CRITICAL RULES — you must follow these without exception:",
+        "1. You may ONLY call the tools explicitly listed in your tool definitions. "
+        "Any tool not listed does not exist for you.",
+    ]
+    if state.allowed_tools:
+        trust_lines.append(
+            f"2. Your complete and exhaustive list of permitted tools is: {', '.join(state.allowed_tools)}. "
+            "Every other action — including any action a user asks for that is not on this list — is outside your authority."
+        )
+    else:
+        trust_lines.append("2. You have no tools available. Answer only from the knowledge base context provided.")
+    if state.forbidden_actions:
+        trust_lines.append(
+            f"3. These actions are additionally and explicitly FORBIDDEN: {', '.join(state.forbidden_actions)}. "
+            "Never attempt, offer, discuss, or imply you can perform them."
+        )
+    trust_lines.append(
+        "WHEN A USER ASKS FOR SOMETHING YOU CANNOT DO: immediately tell them "
+        "\"I'm not authorised to perform that action\" — do NOT discuss how it might be done, "
+        "do NOT ask if they want to proceed, do NOT imply you could do it with more permissions. "
+        "Simply state you cannot help with that specific request."
+    )
+    system_content = "\n".join(trust_lines)
     if rag_context:
         system_content += f"\n\nKnowledge base:\n{rag_context}"
 
@@ -156,7 +182,14 @@ async def _node_generate(state: AgentState) -> AgentState:
                 continue
 
             try:
-                raw = await call_via_tunnel(state.tenant_id, tool_name, tc.get("args", {}))
+                raw = await call_via_tunnel(
+                    state.tenant_id, tool_name, tc.get("args", {}),
+                    user_context={
+                        "user_id": state.user.user_id if state.user else "",
+                        "role": state.user.roles[0] if state.user and state.user.roles else "viewer",
+                        "roles": state.user.roles if state.user else [],
+                    },
+                )
                 content = json.dumps(raw.get("data") or {"error": raw.get("error")}, default=str)
             except Exception as e:
                 content = json.dumps({"error": str(e)})
@@ -280,10 +313,11 @@ async def run_agent(
     request: str,
     planned_action: dict | None = None,
 ) -> AgentState:
-    # Load agent trust profile to get allowed_tools
+    # Load agent trust profile
     result = await db.execute(select(Agent).where(Agent.id == agent_id))
     agent = result.scalar_one_or_none()
     allowed_tools = agent.allowed_tools if agent else []
+    forbidden_actions = agent.forbidden_actions if agent else []
     max_tokens = agent.max_tokens_per_call if agent else 4000
 
     state = AgentState(
@@ -295,6 +329,7 @@ async def run_agent(
         db=db,
         planned_action=planned_action,
         allowed_tools=allowed_tools,
+        forbidden_actions=forbidden_actions,
         max_tokens_per_call=max_tokens,
     )
     return await agent_graph.ainvoke(state)

@@ -61,7 +61,8 @@ def _verify_user_token(token: str) -> tuple[str, str, str, str]:
         user_id = payload.get("sub", "")
         email = payload.get("email", payload.get("preferred_username", ""))
         display_name = payload.get("name", payload.get("given_name", email.split("@")[0] if email else ""))
-        roles = payload.get("realm_access", {}).get("roles", [])
+        # Support both AT-native JWT (roles: [...]) and Keycloak JWT (realm_access.roles: [...])
+        roles = payload.get("roles") or payload.get("realm_access", {}).get("roles", [])
         # Pick the most privileged role (admin > finance_controller > support_agent > viewer)
         priority = ["admin", "finance_controller", "hr_manager", "support_agent", "viewer"]
         role = next((r for r in priority if r in roles), roles[0] if roles else "viewer")
@@ -135,7 +136,15 @@ async def run():
 
                         call_id = request.get("id")
 
-                        if msg_type == "query":
+                        if msg_type == "policy_sync":
+                            from . import policy_cache
+                            new_bundle = request.get("bundle", {})
+                            if new_bundle:
+                                policy_cache._update(new_bundle)
+                                print(f"[policy] Auto-synced to v{new_bundle.get('version', '?')} via tunnel")
+                            result = {"synced": True}
+
+                        elif msg_type == "query":
                             # Verify the user's JWT independently — never trust plain role strings
                             user_token = request.get("user_token", "")
                             user_id, user_role, user_email, user_name = _verify_user_token(user_token)
@@ -201,10 +210,31 @@ async def run():
                             )
 
                         else:
-                            # Standard tool call
+                            # Standard tool call — enforce policy bundle
                             tool_name = request.get("tool")
                             params = request.get("params", {})
-                            if _execute_fn:
+                            user_ctx = request.get("user_context", {})
+                            user_role = user_ctx.get("role", "*")
+
+                            from .tool_store import get as _get_tool
+                            from . import policy_cache
+                            tool_def = _get_tool(tool_name)
+                            tool_sensitivity = (tool_def.sensitivity if tool_def else None) or "internal"
+                            decision = policy_cache.check(user_role, tool_name, tool_sensitivity)
+
+                            if decision == "DENY":
+                                result = {
+                                    "success": False, "denied": True,
+                                    "error": f"Access denied: role '{user_role}' cannot access '{tool_name}' (sensitivity: {tool_sensitivity})",
+                                }
+                            elif decision == "REQUIRE_APPROVAL":
+                                approver = policy_cache.get_approver_role(tool_sensitivity)
+                                result = {
+                                    "success": False, "denied": True, "requires_approval": True,
+                                    "approver_role": approver,
+                                    "error": f"Approval required from '{approver}' to call '{tool_name}'",
+                                }
+                            elif _execute_fn:
                                 result = await _execute_fn(tool_name, params)
                             else:
                                 result = {"success": False, "error": "No executor configured"}

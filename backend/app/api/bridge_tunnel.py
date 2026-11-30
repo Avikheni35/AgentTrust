@@ -199,7 +199,19 @@ async def connector_sync_via_tunnel(
         _pending.pop(call_id, None)
 
 
-async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30) -> dict:
+async def push_policy_bundle(tenant_id: str, bundle: dict) -> None:
+    """Fire-and-forget: push an updated policy bundle to the bridge via its tunnel."""
+    ws = _tunnels.get(tenant_id)
+    if not ws:
+        return
+    try:
+        msg = _add_signature({"id": str(uuid.uuid4()), "type": "policy_sync", "bundle": bundle}, tenant_id)
+        await ws.send_text(json.dumps(msg))
+    except Exception:
+        pass  # non-fatal — bridge will pick it up on next restart
+
+
+async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30, user_context: dict | None = None) -> dict:
     """Send a tool call to the bridge via its tunnel. Returns the result."""
     ws = _tunnels.get(tenant_id)
     if not ws:
@@ -210,7 +222,7 @@ async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int 
     _pending[call_id] = future
 
     try:
-        msg = _add_signature({"id": call_id, "tool": tool, "params": params}, tenant_id)
+        msg = _add_signature({"id": call_id, "tool": tool, "params": params, "user_context": user_context or {}}, tenant_id)
         await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result

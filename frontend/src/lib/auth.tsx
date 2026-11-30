@@ -100,12 +100,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setReady(true);
   }, [applyToken]);
 
+  // Setup wizard is public — allow access without a token
+  const isSetupPage = typeof window !== "undefined" && window.location.pathname.startsWith("/setup");
+
   return (
     <AuthContext.Provider value={{ token, userEmail, roles, tenantId, logout: doLogout, ready }}>
       {ready ? (
-        token ? children : <LoginScreen onSuccess={applyToken} />
+        token || isSetupPage ? children : <LoginScreen onSuccess={applyToken} />
       ) : (
-        <LoadingScreen />
+        isSetupPage ? children : <LoadingScreen />
       )}
     </AuthContext.Provider>
   );

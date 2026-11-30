@@ -224,6 +224,15 @@ export default function SetupPage() {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    const stored = localStorage.getItem("at_token");
+    fetch("/api/setup/status")
+      .then(r => r.json())
+      .then(d => { if (d.setup_complete) router.replace(stored ? "/" : "/authentication"); })
+      .catch(() => {});
+  }, [router]);
 
   const [form, setForm] = useState({
     company_name: "",
@@ -273,6 +282,19 @@ export default function SetupPage() {
         const err = await res.json();
         throw new Error(err.detail ?? "Setup failed");
       }
+      // Auto-login so the Done step can redirect to dashboard without re-entering credentials
+      try {
+        const loginRes = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: form.admin_email, password: form.admin_password }),
+        });
+        if (loginRes.ok) {
+          const { access_token } = await loginRes.json();
+          localStorage.setItem("at_token", access_token);
+          setAdminToken(access_token);
+        }
+      } catch { /* non-fatal — user can log in manually */ }
       setStep(5); // Bridge & Tools step
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Setup failed");
@@ -554,9 +576,9 @@ export default function SetupPage() {
                 </div>
               ))}
             </div>
-            <button onClick={() => router.push("/authentication")}
+            <button onClick={() => router.push("/")}
               className="w-full rounded-xl bg-blue-600 py-3 text-sm font-semibold text-white hover:bg-blue-700">
-              Go to Login →
+              {adminToken ? "Go to Dashboard →" : "Go to Login →"}
             </button>
           </div>
         )}
