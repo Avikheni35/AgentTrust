@@ -68,5 +68,10 @@ class Settings(BaseSettings):
     # Prometheus scrape token — set to enable /api/metrics/prometheus (leave empty to disable)
     prometheus_scrape_token: str = ""
 
+    # Field-level encryption key for sensitive DB columns (AuthProvider, IdentityProvider credentials)
+    # Generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    # Leave empty in dev (plaintext fallback). Required for production.
+    field_encryption_key: str = ""
+
 
 settings = Settings()

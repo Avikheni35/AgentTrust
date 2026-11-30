@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config import settings
+from app.db.crypto import EncryptedJSON
 from app.db.database import Base
 
 
@@ -255,16 +256,16 @@ class AuthProvider(Base):
     login_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     username_field: Mapped[str] = mapped_column(String(100), default="email")
     password_field: Mapped[str] = mapped_column(String(100), default="password")
-    extra_body: Mapped[dict] = mapped_column(JSON, default=dict)
-    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    extra_body: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    request_headers: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
     success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
 
     # ── OIDC / OAuth2 ─────────────────────────────────────────────────────────
     issuer_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     client_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    client_secret: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    client_secret: Mapped[str | None] = mapped_column(EncryptedJSON, nullable=True)
     scopes: Mapped[list] = mapped_column(JSON, default=lambda: ["openid", "email", "profile"])
-    extra_params: Mapped[dict] = mapped_column(JSON, default=dict)
+    extra_params: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
 
     # ── Claim mapping (all types) ─────────────────────────────────────────────
     # Dot-notation path into the response / ID token claims
@@ -312,8 +313,8 @@ class AuthAdapter(Base):
     login_url: Mapped[str] = mapped_column(String(1000), nullable=False)
     username_field: Mapped[str] = mapped_column(String(100), default="email")
     password_field: Mapped[str] = mapped_column(String(100), default="password")
-    extra_body: Mapped[dict] = mapped_column(JSON, default=dict)
-    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    extra_body: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    request_headers: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
     success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
 
     # Where to find user claims in the response (dot-notation)
@@ -357,8 +358,8 @@ class IdentityProvider(Base):
     # Request
     check_url: Mapped[str] = mapped_column(String(1000), nullable=False)
     http_method: Mapped[str] = mapped_column(String(10), default="GET")
-    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
-    request_body: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_headers: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    request_body: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
 
     # Response matching
     success_http_codes: Mapped[list] = mapped_column(JSON, default=lambda: [200])
