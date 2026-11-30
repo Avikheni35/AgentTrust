@@ -23,14 +23,31 @@ log = structlog.get_logger()
 
 
 async def _seed_defaults():
+    from sqlalchemy import select
     from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from app.auth.jwt_service import generate_tenant_jwt_secret
     async with AsyncSessionLocal() as db:
         # Default tenant — upsert so concurrent workers don't race
         await db.execute(
             pg_insert(Tenant)
-            .values(id="default", name="Default Tenant", slug="default")
+            .values(id="default", name="Default Tenant", slug="default",
+                    jwt_secret=generate_tenant_jwt_secret(),
+                    tunnel_hmac_secret=generate_tenant_jwt_secret())
             .on_conflict_do_nothing(index_elements=["id"])
         )
+        await db.commit()
+
+        # Backfill jwt_secret and tunnel_hmac_secret for existing tenants
+        result = await db.execute(
+            select(Tenant).where(
+                (Tenant.jwt_secret.is_(None)) | (Tenant.tunnel_hmac_secret.is_(None))
+            )
+        )
+        for tenant in result.scalars().all():
+            if not tenant.jwt_secret:
+                tenant.jwt_secret = generate_tenant_jwt_secret()
+            if not tenant.tunnel_hmac_secret:
+                tenant.tunnel_hmac_secret = generate_tenant_jwt_secret()
         await db.commit()
 
         # Default admin user — upsert

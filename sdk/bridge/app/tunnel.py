@@ -4,12 +4,41 @@ Bridge establishes the connection — no inbound ports needed.
 Cloud routes external MCP/agent tool calls down this tunnel.
 """
 import asyncio
+import hashlib
+import hmac
 import json
+import time
 
 _at_url = ""
 _execute_fn = None
 _on_connect_fn = None
 _connected = False
+_tunnel_hmac_secret = ""  # Received from cloud on connect
+
+
+def _verify_signature(msg: dict) -> bool:
+    """
+    Verify HMAC-SHA256 signature on incoming message.
+    Returns True if valid or if no secret configured (pre-migration/dev).
+    Rejects messages with wrong signature or stale timestamp (>60s).
+    """
+    if not _tunnel_hmac_secret:
+        return True  # no secret configured — accept all (dev mode)
+    sig = msg.get("_sig")
+    ts = msg.get("_ts", 0)
+    if not sig:
+        print("[tunnel] ⚠ unsigned message rejected")
+        return False
+    # Reject stale messages (replay protection)
+    if abs(time.time() - ts) > 60:
+        print(f"[tunnel] ⚠ stale message rejected (age {int(time.time() - ts)}s)")
+        return False
+    body = json.dumps({k: v for k, v in msg.items() if k != "_sig"}, sort_keys=True, separators=(",", ":"))
+    expected = hmac.new(_tunnel_hmac_secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        print("[tunnel] ⚠ invalid signature — message rejected")
+        return False
+    return True
 
 
 def _verify_user_token(token: str) -> tuple[str, str, str, str]:
@@ -90,8 +119,21 @@ async def run():
                 async for raw in ws:
                     try:
                         request = json.loads(raw)
-                        call_id = request.get("id")
                         msg_type = request.get("type", "tool")
+
+                        # Handle hello — receive HMAC secret from cloud
+                        if msg_type == "hello":
+                            global _tunnel_hmac_secret
+                            _tunnel_hmac_secret = request.get("tunnel_hmac_secret", "")
+                            if _tunnel_hmac_secret:
+                                print("[tunnel] ✓ HMAC signing enabled")
+                            continue
+
+                        # Verify signature on all other messages
+                        if not _verify_signature(request):
+                            continue
+
+                        call_id = request.get("id")
 
                         if msg_type == "query":
                             # Verify the user's JWT independently — never trust plain role strings

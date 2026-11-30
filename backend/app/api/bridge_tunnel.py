@@ -4,7 +4,10 @@ Cloud routes external agent/MCP tool calls down to the bridge via this tunnel.
 Bridge initiates the connection (outbound only — no inbound firewall rules needed).
 """
 import asyncio
+import hashlib
+import hmac
 import json
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
@@ -18,6 +21,26 @@ _tunnels: dict[str, WebSocket] = {}
 
 # Pending call futures: call_id → Future
 _pending: dict[str, asyncio.Future] = {}
+
+# HMAC secrets per tenant (loaded when bridge connects)
+_hmac_secrets: dict[str, str] = {}
+
+
+def _sign_message(payload: dict, secret: str) -> str:
+    """HMAC-SHA256 signature over the JSON payload."""
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def _add_signature(payload: dict, tenant_id: str) -> dict:
+    """Add timestamp + HMAC signature to outgoing message if secret available."""
+    secret = _hmac_secrets.get(tenant_id)
+    if not secret:
+        return payload
+    payload = dict(payload)
+    payload["_ts"] = int(time.time())
+    payload["_sig"] = _sign_message({k: v for k, v in payload.items() if k != "_sig"}, secret)
+    return payload
 
 
 def get_tunnel(tenant_id: str) -> WebSocket | None:
@@ -51,14 +74,15 @@ async def query_via_tunnel(
     _pending[call_id] = future
 
     try:
-        await ws.send_text(json.dumps({
+        msg = _add_signature({
             "id": call_id,
             "type": "query",
             "question": question,
-            "user_token": user_token,   # signed JWT — bridge verifies this
+            "user_token": user_token,
             "tenant_id": tenant_id,
             "approved_tool": approved_tool,
-        }))
+        }, tenant_id)
+        await ws.send_text(json.dumps(msg))
         return await asyncio.wait_for(future, timeout=timeout)
     except asyncio.TimeoutError:
         return None
@@ -88,7 +112,7 @@ async def rag_query_via_tunnel(
     _pending[call_id] = future
 
     try:
-        await ws.send_text(json.dumps({
+        msg = _add_signature({
             "id": call_id,
             "type": "rag_query",
             "question": question,
@@ -97,7 +121,8 @@ async def rag_query_via_tunnel(
             "top_k": top_k,
             "source_systems": source_systems,
             "departments": departments,
-        }))
+        }, tenant_id)
+        await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result.get("chunks", [])
     except asyncio.TimeoutError:
@@ -124,12 +149,13 @@ async def rag_ingest_via_tunnel(
     _pending[call_id] = future
 
     try:
-        await ws.send_text(json.dumps({
+        msg = _add_signature({
             "id": call_id,
             "type": "rag_ingest",
             "tenant_id": tenant_id,
             "chunks": chunks,
-        }))
+        }, tenant_id)
+        await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result
     except asyncio.TimeoutError:
@@ -158,14 +184,15 @@ async def connector_sync_via_tunnel(
     _pending[call_id] = future
 
     try:
-        await ws.send_text(json.dumps({
+        msg = _add_signature({
             "id": call_id,
             "type": "connector_sync",
             "tenant_id": tenant_id,
             "connector_id": connector_id,
             "base_url": base_url,
             "endpoint_groups": endpoint_groups,
-        }))
+        }, tenant_id)
+        await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result
     except asyncio.TimeoutError:
@@ -188,7 +215,8 @@ async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int 
     _pending[call_id] = future
 
     try:
-        await ws.send_text(json.dumps({"id": call_id, "tool": tool, "params": params}))
+        msg = _add_signature({"id": call_id, "tool": tool, "params": params}, tenant_id)
+        await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result
     except asyncio.TimeoutError:
@@ -211,14 +239,22 @@ async def tunnel_ws(ws: WebSocket, token: str = ""):
     try:
         from app.auth.dependencies import _validate_token
         from app.db.database import AsyncSessionLocal
+        from sqlalchemy import select
+        from app.db.models import Tenant as TenantModel
         async with AsyncSessionLocal() as db:
             user = await _validate_token(token, db)
-        tenant_id = user.tenant_id
+            tenant_id = user.tenant_id
+            result = await db.execute(select(TenantModel.tunnel_hmac_secret).where(TenantModel.id == tenant_id))
+            hmac_secret = result.scalar_one_or_none()
     except Exception:
         await ws.close(code=4001, reason="Unauthorized")
         return
 
     _tunnels[tenant_id] = ws
+    if hmac_secret:
+        _hmac_secrets[tenant_id] = hmac_secret
+        # Send HMAC secret to bridge so it can verify future messages
+        await ws.send_text(json.dumps({"type": "hello", "tunnel_hmac_secret": hmac_secret}))
     print(f"[tunnel] Bridge connected for tenant {tenant_id}")
 
     try:
@@ -236,4 +272,5 @@ async def tunnel_ws(ws: WebSocket, token: str = ""):
         pass
     finally:
         _tunnels.pop(tenant_id, None)
+        _hmac_secrets.pop(tenant_id, None)
         print(f"[tunnel] Bridge disconnected for tenant {tenant_id}")

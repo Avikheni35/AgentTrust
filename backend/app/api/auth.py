@@ -22,7 +22,7 @@ from slowapi.util import get_remote_address
 from app.auth.dependencies import UserContext, get_current_user, require_role
 from app.auth.jwt_service import create_access_token, hash_password, verify_password
 from app.db.database import get_db
-from app.db.models import AuthAdapter, AuthProvider, User
+from app.db.models import AuthAdapter, AuthProvider, Tenant, User
 
 limiter = Limiter(key_func=get_remote_address)
 
@@ -203,6 +203,8 @@ async def login(request: Request, body: LoginRequest, db: AsyncSession = Depends
             db=db,
         )
 
+    t_result = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = t_result.scalar_one_or_none()
     token = create_access_token(
         user_id=user.id,
         email=user.email,
@@ -210,6 +212,7 @@ async def login(request: Request, body: LoginRequest, db: AsyncSession = Depends
         tenant_id=user.tenant_id,
         department=user.department,
         region=user.region,
+        tenant_jwt_secret=tenant.jwt_secret if tenant else None,
     )
     return LoginResponse(
         access_token=token,
@@ -234,8 +237,13 @@ async def me(user: UserContext = Depends(get_current_user)):
 
 
 @router.post("/refresh", response_model=LoginResponse)
-async def refresh_token(user: UserContext = Depends(get_current_user)):
+async def refresh_token(
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Re-issue a fresh JWT for the caller — existing token must still be valid."""
+    t_result = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = t_result.scalar_one_or_none()
     new_token = create_access_token(
         user_id=user.user_id,
         email=user.email,
@@ -243,6 +251,7 @@ async def refresh_token(user: UserContext = Depends(get_current_user)):
         tenant_id=user.tenant_id,
         department=user.department,
         region=user.region,
+        tenant_jwt_secret=tenant.jwt_secret if tenant else None,
     )
     return LoginResponse(
         access_token=new_token,

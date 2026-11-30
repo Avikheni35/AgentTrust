@@ -5,7 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.jwt_service import decode_token
+from app.auth.jwt_service import decode_token_for_tenant
 from app.auth.user_verification import verify_user
 from app.db.database import get_db
 
@@ -50,7 +50,7 @@ async def get_current_user(
     db: AsyncSession = Depends(get_db),
 ) -> UserContext:
     try:
-        payload = decode_token(credentials.credentials)
+        payload = await decode_token_for_tenant(credentials.credentials, db)
     except JWTError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -69,7 +69,7 @@ def require_role(*required_roles: str):
 
 async def _validate_token(token: str, db: AsyncSession) -> UserContext:
     try:
-        payload = decode_token(token)
+        payload = await decode_token_for_tenant(token, db)
     except JWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=f"Invalid token: {exc}")
     return await _build_user_context(payload, db)

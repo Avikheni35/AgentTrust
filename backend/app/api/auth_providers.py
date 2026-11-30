@@ -329,9 +329,12 @@ async def oauth2_callback(
     # Provision / update user
     user = await _get_or_provision(email, roles, dept, provider.tenant_id, db)
 
+    t_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = t_res.scalar_one_or_none()
     at_token = create_access_token(
         user_id=user.id, email=user.email, roles=user.roles,
         tenant_id=user.tenant_id, department=user.department, region=user.region,
+        tenant_jwt_secret=tenant.jwt_secret if tenant else None,
     )
     return RedirectResponse(f"{frontend}/oauth-callback?token={at_token}")
 

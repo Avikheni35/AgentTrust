@@ -140,13 +140,27 @@ async def _node_generate(state: AgentState) -> AgentState:
             break
 
         for tc in tc_list:
+            tool_name = tc["name"]
+            # Per-call trust profile enforcement
+            if state.allowed_tools and tool_name not in state.allowed_tools:
+                content = json.dumps({"error": f"Tool '{tool_name}' not in agent's allowed_tools"})
+                await audit_service.write_event(
+                    db=state.db, tenant_id=state.tenant_id, run_id=state.run_id,
+                    user_id=state.user.user_id if state.user else None,
+                    event_type="tool_call_blocked",
+                    payload={"tool": tool_name, "reason": "not_in_allowed_tools"},
+                )
+                tool_calls_made.append({"tool": tool_name, "args": tc.get("args", {}), "result": content, "blocked": True})
+                messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+                continue
+
             try:
-                raw = await call_via_tunnel(state.tenant_id, tc["name"], tc.get("args", {}))
+                raw = await call_via_tunnel(state.tenant_id, tool_name, tc.get("args", {}))
                 content = json.dumps(raw.get("data") or {"error": raw.get("error")}, default=str)
             except Exception as e:
                 content = json.dumps({"error": str(e)})
 
-            tool_calls_made.append({"tool": tc["name"], "args": tc.get("args", {}), "result": content})
+            tool_calls_made.append({"tool": tool_name, "args": tc.get("args", {}), "result": content})
             messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
 
     state.answer = (response.content if response and hasattr(response, "content") else "") or ""

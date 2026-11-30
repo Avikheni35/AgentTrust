@@ -137,14 +137,17 @@ async def saml_acs(
             user.department = department
         await db.commit()
 
-    token = create_access_token({
-        "sub": user.id,
-        "email": user.email,
-        "roles": user.roles,
-        "tenant_id": user.tenant_id,
-        "department": user.department,
-        "region": user.region,
-    })
+    t_res = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
+    tenant = t_res.scalar_one_or_none()
+    token = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        roles=user.roles,
+        tenant_id=user.tenant_id,
+        department=user.department,
+        region=user.region,
+        tenant_jwt_secret=tenant.jwt_secret if tenant else None,
+    )
 
     # Redirect to frontend with token in hash fragment (never in query string)
     redirect_url = f"{settings.frontend_url}/oauth-callback#access_token={token}"
