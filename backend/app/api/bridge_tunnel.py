@@ -212,17 +212,28 @@ async def push_policy_bundle(tenant_id: str, bundle: dict) -> None:
 
 
 async def call_via_tunnel(tenant_id: str, tool: str, params: dict, timeout: int = 30, user_context: dict | None = None) -> dict:
-    """Send a tool call to the bridge via its tunnel. Returns the result."""
+    """Send a tool call to the bridge via its tunnel. Returns the result.
+    If the calling user logged in via credential delegation, their external token is injected
+    into user_context so the bridge calls the downstream API as that user, not the service account."""
     ws = _tunnels.get(tenant_id)
     if not ws:
         return {"success": False, "error": "Bridge tunnel not connected for this tenant"}
+
+    # Attach external token so bridge authenticates to downstream API as this user
+    ctx = dict(user_context or {})
+    email = ctx.get("email")
+    if email:
+        from app.api.auth import get_external_token
+        ext_token = await get_external_token(tenant_id, email)
+        if ext_token:
+            ctx["external_token"] = ext_token
 
     call_id = str(uuid.uuid4())
     future: asyncio.Future = asyncio.get_running_loop().create_future()
     _pending[call_id] = future
 
     try:
-        msg = _add_signature({"id": call_id, "tool": tool, "params": params, "user_context": user_context or {}}, tenant_id)
+        msg = _add_signature({"id": call_id, "tool": tool, "params": params, "user_context": ctx}, tenant_id)
         await ws.send_text(json.dumps(msg))
         result = await asyncio.wait_for(future, timeout=timeout)
         return result

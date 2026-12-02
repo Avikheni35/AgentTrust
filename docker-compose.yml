@@ -106,13 +106,6 @@ services:
     depends_on:
       - backend
 
-  demo-erp:
-    build: ./demo-erp
-    container_name: at-demo-erp
-    restart: unless-stopped
-    ports:
-      - "9000:9000"
-
   nginx:
     image: nginx:alpine
     container_name: agenttrust_nginx

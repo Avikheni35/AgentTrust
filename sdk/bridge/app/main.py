@@ -267,11 +267,11 @@ async def _warm_up_tools():
         print(f"[bridge] ✓ Tool embeddings warmed up ({len(tool_dicts)} tools)")
 
 
-async def _execute_tool_by_name(tool_name: str, params: dict) -> dict:
+async def _execute_tool_by_name(tool_name: str, params: dict, user_context: dict | None = None) -> dict:
     """Used by the tunnel to execute calls from external agents."""
     for iid, t in integrations.all_enabled_tools():
         if t.name == tool_name:
-            return await execute_tool(t, params)
+            return await execute_tool(t, params, user_context=user_context)
     return {"success": False, "error": f"Tool '{tool_name}' not found or disabled"}
 
 

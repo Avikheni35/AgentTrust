@@ -164,8 +164,18 @@ async def update_provider(
     provider = result.scalar_one_or_none()
     if not provider:
         raise HTTPException(404, "Provider not found.")
+    from sqlalchemy import update as sa_update, type_coerce
+    from sqlalchemy.dialects.postgresql import JSON as PG_JSON
+    _json_fields = {"extra_body", "request_headers", "role_mapping", "extra_params",
+                    "domain_filter", "success_http_codes", "default_roles"}
+    updates = {}
     for field, value in body.model_dump(exclude_unset=True).items():
-        setattr(provider, field, value)
+        updates[field] = type_coerce(value, PG_JSON) if field in _json_fields else value
+    await db.execute(
+        sa_update(AuthProvider)
+        .where(AuthProvider.id == provider_id, AuthProvider.tenant_id == user.tenant_id)
+        .values(**updates)
+    )
     await db.commit()
     await db.refresh(provider)
     return _to_dict(provider)

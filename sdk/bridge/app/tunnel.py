@@ -235,7 +235,7 @@ async def run():
                                     "error": f"Approval required from '{approver}' to call '{tool_name}'",
                                 }
                             elif _execute_fn:
-                                result = await _execute_fn(tool_name, params)
+                                result = await _execute_fn(tool_name, params, user_ctx)
                             else:
                                 result = {"success": False, "error": "No executor configured"}
 

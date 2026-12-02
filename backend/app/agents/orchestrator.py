@@ -33,6 +33,7 @@ class AgentState:
     planned_action: dict | None = None
     policy_decision: str = ""
     policy_reason: str = ""
+    approver_role: str | None = None
     approval_task_id: str | None = None
     status: Literal[
         "created", "running", "awaiting_approval", "executing", "completed", "failed"
@@ -212,11 +213,50 @@ async def _node_generate(state: AgentState) -> AgentState:
                 )
                 return state
 
+            # Per-call policy check — evaluates ABAC/RBAC rules against tool name + args
+            if state.user:
+                from app.policies.engine import evaluate as policy_evaluate
+                policy_result = await policy_evaluate(
+                    db=state.db,
+                    action=tool_name,
+                    action_data=tc.get("args", {}),
+                    user=state.user,
+                )
+                if policy_result.decision == PolicyDecision.DENY:
+                    content = json.dumps({"error": f"Tool call denied by policy: {policy_result.reason}"})
+                    await audit_service.write_event(
+                        db=state.db, tenant_id=state.tenant_id, run_id=state.run_id,
+                        user_id=state.user.user_id,
+                        event_type="tool_call_denied",
+                        payload={"tool": tool_name, "args": tc.get("args", {}), "policy": policy_result.policy_name},
+                    )
+                    tool_calls_made.append({"tool": tool_name, "args": tc.get("args", {}), "result": content, "denied": True})
+                    messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
+                    continue
+                elif policy_result.decision == PolicyDecision.REQUIRE_APPROVAL:
+                    state.planned_action = {
+                        "type": "tool_call",
+                        "tool_name": tool_name,
+                        "args": tc.get("args", {}),
+                    }
+                    state.policy_decision = PolicyDecision.REQUIRE_APPROVAL
+                    state.policy_reason = policy_result.reason
+                    state.approver_role = policy_result.approver_role
+                    state.answer = f"I need approval before using '{tool_name}': {policy_result.reason}"
+                    await audit_service.write_event(
+                        db=state.db, tenant_id=state.tenant_id, run_id=state.run_id,
+                        user_id=state.user.user_id,
+                        event_type="tool_call_approval_required",
+                        payload={"tool": tool_name, "args": tc.get("args", {}), "policy": policy_result.policy_name},
+                    )
+                    return state
+
             try:
                 raw = await call_via_tunnel(
                     state.tenant_id, tool_name, tc.get("args", {}),
                     user_context={
                         "user_id": state.user.user_id if state.user else "",
+                        "email": state.user.email if state.user else "",
                         "role": state.user.roles[0] if state.user and state.user.roles else "viewer",
                         "roles": state.user.roles if state.user else [],
                     },

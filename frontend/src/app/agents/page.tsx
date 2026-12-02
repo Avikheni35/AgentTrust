@@ -324,11 +324,10 @@ function AgentModal({
         const tools: string[] = (d.tools ?? []).map((t: { name: string }) => t.name);
         setAvailableTools(tools);
         // derive scopes from tool name prefixes (e.g. "get_order" → "orders")
-        const categories = [...new Set(
-          (d.tools ?? []).map((t: { category?: string; name: string }) =>
-            t.category ?? t.name.replace(/^(get|list|create|update|delete|post|put|patch)_?/, "").split("_")[0]
-          ).filter(Boolean)
-        )] as string[];
+        const rawCategories: string[] = (d.tools ?? []).map((t: { category?: string; name: string }) =>
+          t.category ?? t.name.replace(/^(get|list|create|update|delete|post|put|patch)_?/, "").split("_")[0]
+        ).filter(Boolean);
+        const categories = Array.from(new Set(rawCategories));
         setAvailableScopes(categories);
       })
       .catch(() => {});

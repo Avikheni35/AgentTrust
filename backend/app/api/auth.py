@@ -11,6 +11,7 @@ Login flow:
 from functools import reduce
 
 import httpx
+import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -18,6 +19,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from slowapi import Limiter
 from slowapi.util import get_remote_address
+from app.config import settings
+
+_EXTERNAL_TOKEN_TTL = 55 * 60  # 55 min — refresh before typical 1h expiry
+
+
+def _redis() -> aioredis.Redis:
+    return aioredis.from_url(settings.redis_url, decode_responses=True)
+
+
+async def cache_external_token(tenant_id: str, email: str, token: str) -> None:
+    """Store a user's external system token so the bridge can use it for tool calls."""
+    async with _redis() as r:
+        await r.setex(f"ext_token:{tenant_id}:{email}", _EXTERNAL_TOKEN_TTL, token)
+
+
+async def get_external_token(tenant_id: str, email: str) -> str | None:
+    """Retrieve a cached external token for a user."""
+    async with _redis() as r:
+        return await r.get(f"ext_token:{tenant_id}:{email}")
 
 from app.auth.dependencies import UserContext, get_current_user, require_role
 from app.auth.jwt_service import create_access_token, hash_password, verify_password
@@ -82,7 +102,9 @@ def _resolve(data: dict, dotted: str):
 async def _try_credential_providers(email: str, password: str, db: AsyncSession) -> dict | None:
     """
     Try all active credential_delegation providers (both legacy AuthAdapter and new AuthProvider).
-    Returns {email, roles, department} on first success, None if all fail.
+    Returns {email, roles, department, external_token} on first success, None if all fail.
+    external_token is the raw token the external system issued — cached so the bridge can use
+    it for tool calls instead of the shared service account.
     """
     domain = email.split("@")[-1].lower()
 
@@ -108,7 +130,15 @@ async def _try_credential_providers(email: str, password: str, db: AsyncSession)
             from app.auth.oidc import map_roles
             resp_roles = map_roles(raw_roles, p.role_mapping or {}, p.default_roles or ["support_agent"])
             resp_dept = _resolve(data, p.department_claim) if p.department_claim else None
-            return {"email": resp_email, "roles": resp_roles, "department": resp_dept, "tenant_id": p.tenant_id}
+            # Capture the external token so bridge can call downstream APIs as this user
+            external_token = (
+                _resolve(data, p.token_claim) if getattr(p, "token_claim", None)
+                else data.get("access_token") or data.get("token") or data.get("jwt")
+            )
+            return {
+                "email": resp_email, "roles": resp_roles, "department": resp_dept,
+                "tenant_id": p.tenant_id, "external_token": external_token,
+            }
         except Exception as exc:
             print(f"[auth] Provider '{p.name}' failed: {exc}")
             continue
@@ -136,7 +166,11 @@ async def _try_credential_providers(email: str, password: str, db: AsyncSession)
             resp_dept = (
                 _resolve(data, adapter.department_response_field) if adapter.department_response_field else None
             )
-            return {"email": resp_email, "roles": resp_roles, "department": resp_dept, "tenant_id": "default"}
+            external_token = data.get("access_token") or data.get("token") or data.get("jwt")
+            return {
+                "email": resp_email, "roles": resp_roles, "department": resp_dept,
+                "tenant_id": "default", "external_token": external_token,
+            }
         except Exception as exc:
             print(f"[auth] Adapter '{adapter.name}' failed: {exc}")
             continue
@@ -205,6 +239,9 @@ async def login(request: Request, body: LoginRequest, db: AsyncSession = Depends
             db=db,
             tenant_id=claims.get("tenant_id", "default"),
         )
+        # Cache the external system token so the bridge uses it for this user's tool calls
+        if claims.get("external_token"):
+            await cache_external_token(user.tenant_id, user.email, claims["external_token"])
 
     t_result = await db.execute(select(Tenant).where(Tenant.id == user.tenant_id))
     tenant = t_result.scalar_one_or_none()

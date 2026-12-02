@@ -104,10 +104,17 @@ async def _auth_headers_for(base_url: str, auth) -> dict:
     return {}
 
 
-async def execute_tool(tool: Tool, params: dict[str, Any]) -> dict[str, Any]:
+async def execute_tool(tool: Tool, params: dict[str, Any], user_context: dict | None = None) -> dict[str, Any]:
     """
     Execute a tool call. Returns {"success": bool, "data": ..., "error": str}.
-    Looks up the integration to get its base URL and auth config.
+
+    Auth priority:
+      1. user_context["external_token"] — the user's own token from credential delegation login.
+         The downstream system sees the real user and can enforce its own RBAC/audit.
+      2. Service account from integration auth_config — fallback for users who logged in locally
+         (not via credential delegation) or when no external token is cached.
+
+    Service account is still used for tool discovery and initial setup (see _pull_connectors_from_cloud).
     """
     from . import integrations as intg_store
     # Find the integration this tool belongs to
@@ -119,8 +126,23 @@ async def execute_tool(tool: Tool, params: dict[str, Any]) -> dict[str, Any]:
                 base = intg.url.rstrip("/")
                 auth_obj = intg.auth
                 break
-    headers = await _auth_headers_for(base, auth_obj)
-    headers["Accept"] = "application/json"
+
+    # Use the user's own external token when available — service account is fallback only
+    external_token = (user_context or {}).get("external_token")
+    if external_token:
+        headers = {
+            "Authorization": f"Bearer {external_token}",
+            "Accept": "application/json",
+        }
+        user_email = (user_context or {}).get("email", "")
+        user_role = (user_context or {}).get("role", "")
+        if user_email:
+            headers["X-AT-User-Email"] = user_email
+        if user_role:
+            headers["X-AT-User-Role"] = user_role
+    else:
+        headers = await _auth_headers_for(base, auth_obj)
+        headers["Accept"] = "application/json"
 
     # Build URL — fill in path parameters
     path = tool.path
