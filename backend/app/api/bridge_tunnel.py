@@ -10,9 +10,9 @@ import json
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 
-from app.auth.dependencies import UserContext, get_current_user_ws
+from app.auth.dependencies import UserContext, get_current_user, get_current_user_ws, require_role
 
 router = APIRouter(prefix="/bridge-tunnel", tags=["Bridge Tunnel"])
 
@@ -281,3 +281,19 @@ async def tunnel_ws(ws: WebSocket, token: str = ""):
         _tunnels.pop(tenant_id, None)
         _hmac_secrets.pop(tenant_id, None)
         print(f"[tunnel] Bridge disconnected for tenant {tenant_id}")
+
+
+@router.post("/reconnect")
+async def force_reconnect(user: UserContext = Depends(require_role("admin"))):
+    """Close the active bridge tunnel for this tenant.
+    The bridge auto-reconnects immediately — use this to force a fresh policy sync."""
+    ws = _tunnels.get(user.tenant_id)
+    if ws is None:
+        raise HTTPException(status_code=404, detail="No active bridge tunnel for this tenant")
+    try:
+        await ws.close(code=1001, reason="Admin-requested reconnect")
+    except Exception:
+        pass
+    _tunnels.pop(user.tenant_id, None)
+    _hmac_secrets.pop(user.tenant_id, None)
+    return {"status": "disconnected", "message": "Bridge will reconnect automatically"}

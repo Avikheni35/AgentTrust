@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useAuth } from "@/lib/auth";
-import { getBridgeStatus } from "@/lib/api";
+import { getBridgeStatus, forceBridgeReconnect } from "@/lib/api";
 import type { BridgeTool } from "@/lib/types";
 import {
   Activity,
@@ -13,6 +13,7 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Wifi,
   WifiOff,
   Zap,
@@ -61,6 +62,8 @@ export default function ToolsPage() {
   const [tunnelConnected, setTunnelConnected] = useState<boolean | null>(null);
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectMsg, setReconnectMsg] = useState<string | null>(null);
 
   const isAdmin = roles.includes("admin");
 
@@ -91,6 +94,21 @@ export default function ToolsPage() {
   }, [token]);
 
   useEffect(() => { load(); }, [load]);
+
+  async function handleReconnect() {
+    if (!token) return;
+    setReconnecting(true);
+    setReconnectMsg(null);
+    try {
+      const res = await forceBridgeReconnect(token);
+      setReconnectMsg(res.message);
+      setTimeout(() => load(true), 2000);
+    } catch (e: unknown) {
+      setReconnectMsg(e instanceof Error ? e.message : "Reconnect failed");
+    } finally {
+      setReconnecting(false);
+    }
+  }
 
   // Group tools by category
   const grouped = tools.reduce<Record<string, BridgeTool[]>>((acc, t) => {
@@ -131,14 +149,28 @@ export default function ToolsPage() {
             Live API tools discovered from your connected systems
           </p>
         </div>
-        <button
-          onClick={() => load(true)}
-          disabled={refreshing}
-          className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
-        >
-          <RefreshCw className={clsx("h-3.5 w-3.5", refreshing && "animate-spin")} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          {reconnectMsg && (
+            <span className="text-xs text-gray-500">{reconnectMsg}</span>
+          )}
+          <button
+            onClick={handleReconnect}
+            disabled={reconnecting}
+            title="Force bridge to reconnect and re-sync policy"
+            className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-sm text-amber-700 hover:bg-amber-100 disabled:opacity-50 transition-colors"
+          >
+            <RotateCcw className={clsx("h-3.5 w-3.5", reconnecting && "animate-spin")} />
+            Reconnect
+          </button>
+          <button
+            onClick={() => load(true)}
+            disabled={refreshing}
+            className="flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 disabled:opacity-50 transition-colors"
+          >
+            <RefreshCw className={clsx("h-3.5 w-3.5", refreshing && "animate-spin")} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-6 space-y-4">

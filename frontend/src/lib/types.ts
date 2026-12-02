@@ -110,11 +110,16 @@ export interface Agent {
 }
 
 export interface AgentRun {
-  run_id: string;
+  run_id?: string;
+  id?: string;
+  agent_id?: string;
   status: string;
+  request?: string;
   answer: string | null;
   citations: Citation[];
   approval_task_id: string | null;
+  created_at?: string;
+  completed_at?: string;
 }
 
 export interface ApprovalTask {

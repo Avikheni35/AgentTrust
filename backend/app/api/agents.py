@@ -1,8 +1,10 @@
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +16,7 @@ from app.db.models import Agent, AgentRun
 from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
+limiter = Limiter(key_func=get_remote_address)
 
 
 # ── Schemas ───────────────────────────────────────────────────────────────────
@@ -140,7 +143,9 @@ async def delete_agent(
 
 
 @router.post("/{agent_id}/run", response_model=AgentRunResponse)
+@limiter.limit("20/minute")
 async def run(
+    request: Request,
     agent_id: str,
     body: AgentRunRequest,
     user: UserContext = Depends(get_current_user),
@@ -230,6 +235,34 @@ async def run(
         citations=state.get("citations", []),
         approval_task_id=state.get("approval_task_id"),
     )
+
+
+@router.get("/{agent_id}/runs")
+async def list_runs(
+    agent_id: str,
+    limit: int = 20,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    result = await db.execute(
+        select(AgentRun)
+        .where(AgentRun.agent_id == agent_id, AgentRun.tenant_id == user.tenant_id)
+        .order_by(AgentRun.created_at.desc())
+        .limit(min(limit, 100))
+    )
+    runs = result.scalars().all()
+    return {"runs": [
+        {
+            "id": r.id,
+            "agent_id": r.agent_id,
+            "status": r.status,
+            "request": r.request,
+            "answer": r.answer,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "completed_at": r.completed_at.isoformat() if r.completed_at else None,
+        }
+        for r in runs
+    ]}
 
 
 @router.get("/{agent_id}/runs/{run_id}")

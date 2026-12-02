@@ -36,6 +36,8 @@ class Tenant(Base):
     jwt_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
     # HMAC secret shared with bridge to sign tunnel messages — prevents rogue tool calls if cloud is compromised
     tunnel_hmac_secret: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Policy bundle — persisted so changes survive backend restarts
+    policy_bundle: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Industry and setup state
     industry: Mapped[str | None] = mapped_column(String(100), nullable=True)  # education|healthcare|finance|retail|general
     setup_complete: Mapped[bool] = mapped_column(Boolean, default=False)

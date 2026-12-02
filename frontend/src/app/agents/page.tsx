@@ -4,6 +4,7 @@ import {
   Bot,
   ChevronDown,
   ChevronUp,
+  Clock,
   Loader2,
   Pencil,
   Play,
@@ -13,6 +14,7 @@ import { useEffect, useState } from "react";
 import {
   createAgent,
   deleteAgent,
+  listAgentRuns,
   listAgents,
   runAgent,
   updateAgent,
@@ -28,6 +30,15 @@ const RISK_COLORS: Record<string, string> = {
 
 // ── Run Modal ─────────────────────────────────────────────────────────────────
 
+const STATUS_COLORS: Record<string, string> = {
+  completed: "bg-green-100 text-green-700",
+  complete: "bg-green-100 text-green-700",
+  awaiting_approval: "bg-yellow-100 text-yellow-700",
+  pending_approval: "bg-yellow-100 text-yellow-700",
+  failed: "bg-red-100 text-red-700",
+  running: "bg-blue-100 text-blue-700",
+};
+
 function RunModal({
   token,
   agent,
@@ -37,10 +48,24 @@ function RunModal({
   agent: Agent;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<"run" | "history">("run");
   const [request, setRequest] = useState("");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<AgentRun | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<AgentRun[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [expandedRun, setExpandedRun] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tab === "history") {
+      setHistoryLoading(true);
+      listAgentRuns(token, agent.id)
+        .then((d) => setHistory(d.runs))
+        .catch(() => {})
+        .finally(() => setHistoryLoading(false));
+    }
+  }, [tab, token, agent.id]);
 
   async function handleRun() {
     if (!request.trim()) return;
@@ -61,64 +86,112 @@ function RunModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="w-full max-w-xl rounded-2xl bg-white shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4">
-          <h2 className="font-semibold text-gray-900">Run — {agent.name}</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">
-            ✕
-          </button>
+          <h2 className="font-semibold text-gray-900">{agent.name}</h2>
+          <button onClick={onClose} className="text-gray-400 hover:text-gray-600">✕</button>
         </div>
 
-        <div className="px-6 py-5 space-y-4">
-          {error && (
-            <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-700">
-              {error}
-            </div>
+        {/* Tabs */}
+        <div className="flex border-b border-gray-100">
+          {(["run", "history"] as const).map((t) => (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`px-6 py-2.5 text-sm font-medium capitalize border-b-2 transition-colors ${
+                tab === t
+                  ? "border-blue-500 text-blue-600"
+                  : "border-transparent text-gray-500 hover:text-gray-700"
+              }`}
+            >
+              {t === "history" ? <span className="flex items-center gap-1.5"><Clock className="h-3.5 w-3.5" />History</span> : "Run"}
+            </button>
+          ))}
+        </div>
+
+        <div className="px-6 py-5 space-y-4 max-h-[60vh] overflow-y-auto">
+          {tab === "run" && (
+            <>
+              {error && (
+                <div className="rounded-lg bg-red-50 border border-red-200 px-4 py-2 text-sm text-red-700">{error}</div>
+              )}
+
+              {running ? (
+                <div className="flex flex-col items-center justify-center py-10 gap-3 text-gray-500">
+                  <Loader2 className="h-8 w-8 animate-spin text-blue-500" />
+                  <p className="text-sm">Agent is thinking…</p>
+                </div>
+              ) : !result ? (
+                <div>
+                  <label className="block text-xs font-medium text-gray-500 mb-1">Request</label>
+                  <textarea
+                    rows={4}
+                    value={request}
+                    onChange={(e) => setRequest(e.target.value)}
+                    placeholder="Describe what you want the agent to do…"
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500 resize-none"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${STATUS_COLORS[result.status] ?? "bg-gray-100 text-gray-700"}`}>
+                    {result.status}
+                  </span>
+                  {result.answer && (
+                    <div>
+                      <p className="text-xs font-medium text-gray-500 mb-1">Answer</p>
+                      <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm text-gray-800 whitespace-pre-wrap max-h-80 overflow-y-auto">
+                        {result.answer}
+                      </div>
+                    </div>
+                  )}
+                  {result.approval_task_id && (
+                    <div className="rounded-lg bg-yellow-50 border border-yellow-200 px-4 py-3 text-sm text-yellow-800">
+                      Approval required — task ID: <code className="font-mono">{result.approval_task_id}</code>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
-          {!result ? (
-            <>
-              <div>
-                <label className="block text-xs font-medium text-gray-500 mb-1">
-                  Request
-                </label>
-                <textarea
-                  rows={4}
-                  value={request}
-                  onChange={(e) => setRequest(e.target.value)}
-                  placeholder="Describe what you want the agent to do…"
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm outline-none focus:border-blue-500 resize-none"
-                />
+          {tab === "history" && (
+            historyLoading ? (
+              <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-gray-400" /></div>
+            ) : history.length === 0 ? (
+              <p className="text-sm text-gray-400 text-center py-8">No runs yet.</p>
+            ) : (
+              <div className="divide-y divide-gray-100">
+                {history.map((run) => {
+                  const rid = run.id ?? run.run_id ?? "";
+                  const expanded = expandedRun === rid;
+                  return (
+                    <div key={rid} className="py-3">
+                      <button
+                        onClick={() => setExpandedRun(expanded ? null : rid)}
+                        className="w-full flex items-start justify-between gap-3 text-left"
+                      >
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm text-gray-800 truncate">{run.request ?? "—"}</p>
+                          <p className="text-xs text-gray-400 mt-0.5">
+                            {run.created_at ? new Date(run.created_at).toLocaleString() : ""}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${STATUS_COLORS[run.status] ?? "bg-gray-100 text-gray-700"}`}>
+                            {run.status}
+                          </span>
+                          {expanded ? <ChevronUp className="h-4 w-4 text-gray-400" /> : <ChevronDown className="h-4 w-4 text-gray-400" />}
+                        </div>
+                      </button>
+                      {expanded && run.answer && (
+                        <div className="mt-2 rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm text-gray-800 whitespace-pre-wrap max-h-60 overflow-y-auto">
+                          {run.answer}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            </>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`text-xs font-medium px-2 py-0.5 rounded-full ${
-                    result.status === "complete"
-                      ? "bg-green-100 text-green-700"
-                      : result.status === "pending_approval"
-                      ? "bg-yellow-100 text-yellow-700"
-                      : "bg-gray-100 text-gray-700"
-                  }`}
-                >
-                  {result.status}
-                </span>
-              </div>
-              {result.answer && (
-                <div>
-                  <p className="text-xs font-medium text-gray-500 mb-1">Answer</p>
-                  <div className="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 text-sm text-gray-800 whitespace-pre-wrap max-h-80 overflow-y-auto">
-                    {result.answer}
-                  </div>
-                </div>
-              )}
-              {result.approval_task_id && (
-                <div className="rounded-lg bg-yellow-50 border border-yellow-200 px-4 py-3 text-sm text-yellow-800">
-                  Approval required — task ID:{" "}
-                  <code className="font-mono">{result.approval_task_id}</code>
-                </div>
-              )}
-            </div>
+            )
           )}
         </div>
 
@@ -129,21 +202,21 @@ function RunModal({
           >
             {result ? "Close" : "Cancel"}
           </button>
-          {!result && (
+          {tab === "run" && !result && (
             <button
               onClick={handleRun}
               disabled={running || !request.trim()}
               className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 flex items-center gap-2"
             >
-              {running ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" /> Running…
-                </>
-              ) : (
-                <>
-                  <Play className="h-4 w-4" /> Run
-                </>
-              )}
+              {running ? <><Loader2 className="h-4 w-4 animate-spin" /> Running…</> : <><Play className="h-4 w-4" /> Run</>}
+            </button>
+          )}
+          {tab === "run" && result && (
+            <button
+              onClick={() => { setResult(null); setRequest(""); }}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              Run again
             </button>
           )}
         </div>

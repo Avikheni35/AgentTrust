@@ -12,15 +12,19 @@ import {
   Link2,
   LogOut,
   MessageSquare,
+  Moon,
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Sun,
   Unplug,
   UserCheck,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
+import { listApprovals } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
 const nav = [
@@ -46,10 +50,34 @@ const POLICY_ROLES = new Set(["admin"]);
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { userEmail, roles, logout } = useAuth();
+  const { token, userEmail, roles, logout } = useAuth();
   const canUpload = roles.some((r) => UPLOAD_ROLES.has(r));
   const canConnectors = roles.some((r) => CONNECTOR_ROLES.has(r));
   const canPolicies = roles.some((r) => POLICY_ROLES.has(r));
+  const [pendingApprovals, setPendingApprovals] = useState(0);
+  const [dark, setDark] = useState(() =>
+    typeof window !== "undefined" && document.documentElement.classList.contains("dark")
+  );
+
+  function toggleDark() {
+    const next = !dark;
+    setDark(next);
+    document.documentElement.classList.toggle("dark", next);
+    try { localStorage.setItem("at_theme", next ? "dark" : "light"); } catch {}
+  }
+
+  useEffect(() => {
+    if (!token) return;
+    listApprovals(token, "pending")
+      .then((tasks) => setPendingApprovals(tasks.length))
+      .catch(() => {});
+    const id = setInterval(() => {
+      listApprovals(token, "pending")
+        .then((tasks) => setPendingApprovals(tasks.length))
+        .catch(() => {});
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [token]);
 
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
@@ -86,8 +114,13 @@ export function Sidebar() {
                 : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
             )}
           >
-            <Icon className="h-4 w-4" />
-            {label}
+            <Icon className="h-4 w-4 shrink-0" />
+            <span className="flex-1">{label}</span>
+            {href === "/approvals" && pendingApprovals > 0 && (
+              <span className="ml-auto flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-bold text-white leading-none">
+                {pendingApprovals > 9 ? "9+" : pendingApprovals}
+              </span>
+            )}
           </Link>
         ))}
       </nav>
@@ -95,13 +128,22 @@ export function Sidebar() {
       {/* User */}
       <div className="border-t border-slate-700 p-4">
         <div className="mb-3 truncate text-xs text-slate-400">{userEmail}</div>
-        <button
-          onClick={logout}
-          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
-        >
-          <LogOut className="h-4 w-4" />
-          Sign out
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={logout}
+            className="flex flex-1 items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign out
+          </button>
+          <button
+            onClick={toggleDark}
+            title={dark ? "Switch to light mode" : "Switch to dark mode"}
+            className="rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+          >
+            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+        </div>
       </div>
     </aside>
   );

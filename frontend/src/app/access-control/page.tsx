@@ -18,11 +18,11 @@ import {
 const SENSITIVITY_LEVELS = ["public", "internal", "confidential", "restricted"] as const;
 type Sensitivity = typeof SENSITIVITY_LEVELS[number];
 
-const SENSITIVITY_META: Record<Sensitivity, { label: string; color: string; bg: string; icon: React.ElementType }> = {
-  public:       { label: "Public",       color: "text-emerald-600", bg: "bg-emerald-50 dark:bg-emerald-950",  icon: Globe },
-  internal:     { label: "Internal",     color: "text-blue-600",    bg: "bg-blue-50 dark:bg-blue-950",        icon: ShieldCheck },
-  confidential: { label: "Confidential", color: "text-amber-600",   bg: "bg-amber-50 dark:bg-amber-950",      icon: ShieldAlert },
-  restricted:   { label: "Restricted",   color: "text-red-600",     bg: "bg-red-50 dark:bg-red-950",          icon: Lock },
+const SENSITIVITY_META: Record<Sensitivity, { label: string; color: string; bg: string; icon: React.ElementType; impact: string }> = {
+  public:       { label: "Public",       color: "text-emerald-600", bg: "bg-emerald-50 dark:bg-emerald-950",  icon: Globe,       impact: "No restrictions — anonymous data, documentation, public-facing content" },
+  internal:     { label: "Internal",     color: "text-blue-600",    bg: "bg-blue-50 dark:bg-blue-950",        icon: ShieldCheck, impact: "Employees only — internal docs, Slack, ticketing, general business data" },
+  confidential: { label: "Confidential", color: "text-amber-600",   bg: "bg-amber-50 dark:bg-amber-950",      icon: ShieldAlert, impact: "Need-to-know — financials, customer PII, HR records, vendor contracts" },
+  restricted:   { label: "Restricted",   color: "text-red-600",     bg: "bg-red-50 dark:bg-red-950",          icon: Lock,        impact: "Strictly controlled — payroll, M&A data, executive comms, audit logs" },
 };
 
 const DECISIONS = ["ALLOW", "DENY", "REQUIRE_APPROVAL"] as const;
@@ -249,9 +249,15 @@ export default function AccessControlPage() {
                         const Icon = meta.icon;
                         return (
                           <th key={s} className="text-center px-4 py-3 font-medium">
-                            <span className={clsx("inline-flex items-center gap-1.5", meta.color)}>
-                              <Icon className="h-3.5 w-3.5" />{meta.label}
-                            </span>
+                            <div className="relative group inline-flex flex-col items-center">
+                              <span className={clsx("inline-flex items-center gap-1.5 cursor-help", meta.color)}>
+                                <Icon className="h-3.5 w-3.5" />{meta.label}
+                              </span>
+                              <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-10 w-56 rounded-lg bg-slate-900 text-white text-xs px-3 py-2 shadow-lg pointer-events-none">
+                                {meta.impact}
+                                <div className="absolute top-full left-1/2 -translate-x-1/2 border-4 border-transparent border-t-slate-900" />
+                              </div>
+                            </div>
                           </th>
                         );
                       })}
@@ -287,7 +293,7 @@ export default function AccessControlPage() {
                                       : "border-transparent bg-transparent opacity-30",
                                     isSaving && "opacity-50 cursor-not-allowed"
                                   )}
-                                  title={`Set ${role} max access to ${s}`}
+                                  title={`${s}: ${SENSITIVITY_META[s as Sensitivity]?.impact ?? ""}`}
                                 >
                                   {isSelected ? (
                                     <CheckCircle2 className={clsx("h-4 w-4", SENSITIVITY_META[s].color)} />

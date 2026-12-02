@@ -47,8 +47,8 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_sync_policy_and_register())
 
     # Establish tunnel to cloud (for external MCP agents)
-    # on_connect re-registers tools so the backend always knows about them after a restart
-    tunnel.configure(settings.at_url, token, _execute_tool_by_name, on_connect=_register_with_agenttrust)
+    # on_connect syncs policy bundle then re-registers tools — covers both restarts and reconnects
+    tunnel.configure(settings.at_url, token, _execute_tool_by_name, on_connect=_sync_policy_and_register)
     asyncio.create_task(tunnel.run())
 
     # Background audit flush

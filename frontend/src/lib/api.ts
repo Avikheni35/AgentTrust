@@ -144,6 +144,10 @@ export async function getBridgeStatus(token: string) {
   return request<{ tool_count: number; tools: import("./types").BridgeTool[]; tenant_id: string }>("/bridge/status", token);
 }
 
+export async function forceBridgeReconnect(token: string): Promise<{ status: string; message: string }> {
+  return request("/bridge-tunnel/reconnect", token, { method: "POST" });
+}
+
 export async function createConnector(token: string, body: {
   name: string;
   base_url: string;
@@ -306,6 +310,10 @@ export async function runAgent(token: string, id: string, body: {
   request: string; planned_action?: Record<string, unknown> | null;
 }): Promise<AgentRun> {
   return request(`/agents/${id}/run`, token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function listAgentRuns(token: string, agentId: string, limit = 20): Promise<{ runs: AgentRun[] }> {
+  return request(`/agents/${agentId}/runs?limit=${limit}`, token);
 }
 
 // ── MCP Tokens ────────────────────────────────────────────────────────────────

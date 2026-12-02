@@ -41,6 +41,8 @@ class AgentState:
     # Agent trust profile (populated in run_agent before graph execution)
     allowed_tools: list[str] = field(default_factory=list)
     forbidden_actions: list[str] = field(default_factory=list)
+    required_approvals: list[str] = field(default_factory=list)
+    data_scope: list[str] = field(default_factory=list)
     max_tokens_per_call: int = 4000
     tool_calls_made: list[dict] = field(default_factory=list)
 
@@ -48,6 +50,17 @@ class AgentState:
 async def _node_retrieve(state: AgentState) -> AgentState:
     state.status = "running"
     chunks, filtered = await retrieve(state.db, state.request, state.user)
+
+    # Enforce data_scope: only keep chunks whose source_system matches a scope item
+    if state.data_scope:
+        scope_lower = [s.lower() for s in state.data_scope]
+        pre_filter = len(chunks)
+        chunks = [
+            c for c in chunks
+            if any(s in c.source_system.lower() for s in scope_lower)
+        ]
+        filtered += pre_filter - len(chunks)
+
     state.retrieved_chunks = chunks
     state.filtered_count = filtered
 
@@ -181,6 +194,24 @@ async def _node_generate(state: AgentState) -> AgentState:
                 messages.append(ToolMessage(content=content, tool_call_id=tc["id"]))
                 continue
 
+            # required_approvals: halt and request human approval before executing this tool
+            if tool_name in state.required_approvals:
+                state.planned_action = {
+                    "type": "tool_call",
+                    "tool_name": tool_name,
+                    "args": tc.get("args", {}),
+                }
+                state.policy_decision = PolicyDecision.REQUIRE_APPROVAL
+                state.policy_reason = f"Tool '{tool_name}' requires explicit approval per agent trust profile"
+                state.answer = f"I need approval to use '{tool_name}' for this request. Please approve the pending action."
+                await audit_service.write_event(
+                    db=state.db, tenant_id=state.tenant_id, run_id=state.run_id,
+                    user_id=state.user.user_id if state.user else None,
+                    event_type="approval_required_tool",
+                    payload={"tool": tool_name, "args": tc.get("args", {})},
+                )
+                return state
+
             try:
                 raw = await call_via_tunnel(
                     state.tenant_id, tool_name, tc.get("args", {}),
@@ -213,9 +244,20 @@ async def _node_generate(state: AgentState) -> AgentState:
 
 
 async def _node_policy_check(state: AgentState) -> AgentState:
+    # Already decided in generate node (required_approvals gate) — skip re-evaluation
+    if state.policy_decision:
+        return state
+
     if not state.planned_action:
         state.policy_decision = PolicyDecision.ALLOW
         state.policy_reason = "No action planned"
+        return state
+
+    # Check required_approvals against the planned action type or tool name
+    action_key = state.planned_action.get("tool_name") or state.planned_action.get("type", "")
+    if action_key and action_key in state.required_approvals:
+        state.policy_decision = PolicyDecision.REQUIRE_APPROVAL
+        state.policy_reason = f"Action '{action_key}' requires explicit approval per agent trust profile"
         return state
 
     result = await policy_evaluate(
@@ -318,6 +360,8 @@ async def run_agent(
     agent = result.scalar_one_or_none()
     allowed_tools = agent.allowed_tools if agent else []
     forbidden_actions = agent.forbidden_actions if agent else []
+    required_approvals = agent.required_approvals if agent else []
+    data_scope = agent.data_scope if agent else []
     max_tokens = agent.max_tokens_per_call if agent else 4000
 
     state = AgentState(
@@ -330,6 +374,8 @@ async def run_agent(
         planned_action=planned_action,
         allowed_tools=allowed_tools,
         forbidden_actions=forbidden_actions,
+        required_approvals=required_approvals,
+        data_scope=data_scope,
         max_tokens_per_call=max_tokens,
     )
     return await agent_graph.ainvoke(state)

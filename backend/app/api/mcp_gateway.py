@@ -198,8 +198,15 @@ async def mcp_endpoint(
             return _rpc_error(req_id, -32603,
                 "Bridge is not connected. Start the AgentTrust Bridge in your network.")
 
-        # Execute via tunnel
-        result = await call_via_tunnel(tenant_id, tool_name, arguments)
+        # Execute via tunnel — pass user context so bridge enforces per-role sensitivity
+        result = await call_via_tunnel(
+            tenant_id, tool_name, arguments,
+            user_context={
+                "user_id": user.user_id,
+                "role": user.roles[0] if user.roles else "viewer",
+                "roles": user.roles,
+            },
+        )
 
         await audit_service.write_event(db, tenant_id=tenant_id, event_type="mcp_tool_called",
             user_id=user.user_id,
