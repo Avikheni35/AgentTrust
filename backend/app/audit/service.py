@@ -28,11 +28,13 @@ async def write_event(
     user_id: str | None = None,
     agent_id: str | None = None,
     workflow: str | None = None,
+    latency_ms: int | None = None,
 ) -> AuditEvent:
     async with _get_chain_lock(tenant_id):
         return await _write_event_locked(
             db, tenant_id=tenant_id, event_type=event_type, payload=payload,
             run_id=run_id, user_id=user_id, agent_id=agent_id, workflow=workflow,
+            latency_ms=latency_ms,
         )
 
 
@@ -46,6 +48,7 @@ async def _write_event_locked(
     user_id: str | None = None,
     agent_id: str | None = None,
     workflow: str | None = None,
+    latency_ms: int | None = None,
 ) -> AuditEvent:
     # Get the hash of the most recent event for this tenant (hash chain)
     result = await db.execute(
@@ -64,6 +67,7 @@ async def _write_event_locked(
         event_type=event_type,
         workflow=workflow,
         payload=payload,
+        latency_ms=latency_ms,
         previous_hash=previous_hash,
         created_at=datetime.now(timezone.utc),
     )

@@ -339,6 +339,71 @@ export default function McpTokensPage() {
         </div>
       )}
 
+      {/* Usage Examples */}
+      <div className="mt-8 rounded-xl border border-gray-200 bg-white overflow-hidden">
+        <div className="border-b border-gray-100 px-5 py-4">
+          <h2 className="text-sm font-semibold text-gray-900">How to use your MCP token</h2>
+          <p className="text-xs text-gray-500 mt-0.5">Connect any MCP-compatible AI client to your AgentTrust gateway in under 2 minutes</p>
+        </div>
+
+        <div className="divide-y divide-gray-100">
+          {/* Claude Desktop */}
+          <div className="px-5 py-5">
+            <div className="flex items-center gap-2 mb-3">
+              <span className="inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">Claude Desktop</span>
+              <span className="text-xs text-gray-400">~/.config/claude/claude_desktop_config.json</span>
+            </div>
+            <pre className="rounded-lg bg-gray-950 text-gray-100 text-xs p-4 overflow-x-auto leading-5">{`{
+  "mcpServers": {
+    "agenttrust": {
+      "url": "http://localhost:7700/mcp",
+      "headers": {
+        "Authorization": "Bearer at_mcp_••••••••••••"
+      }
+    }
+  }
+}`}</pre>
+            <p className="mt-2 text-xs text-gray-400">Replace <code className="bg-gray-100 px-1 rounded text-gray-600">at_mcp_••••••••••••</code> with your issued token. Restart Claude Desktop — your restaurant tools appear automatically.</p>
+          </div>
+
+          {/* Python SDK */}
+          <div className="px-5 py-5">
+            <div className="flex items-center gap-2 mb-3">
+              <span className="inline-flex items-center rounded-full bg-green-50 px-2.5 py-0.5 text-xs font-semibold text-green-700">Python SDK</span>
+              <span className="text-xs text-gray-400">pip install agenttrust</span>
+            </div>
+            <pre className="rounded-lg bg-gray-950 text-gray-100 text-xs p-4 overflow-x-auto leading-5">{`from agenttrust import AgentTrust
+
+at = AgentTrust(
+    base_url="http://localhost:8000",
+    token="at_mcp_••••••••••••"
+)
+
+result = at.run(
+    agent_id="order-assistant",
+    request="What tables are available for 4 people at 7 PM?"
+)`}</pre>
+          </div>
+
+          {/* curl / REST */}
+          <div className="px-5 py-5">
+            <div className="flex items-center gap-2 mb-3">
+              <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-700">MCP / REST</span>
+              <span className="text-xs text-gray-400">Any HTTP client or CI pipeline</span>
+            </div>
+            <pre className="rounded-lg bg-gray-950 text-gray-100 text-xs p-4 overflow-x-auto leading-5">{`curl -X POST https://your-domain/v1/mcp/<tenant_id> \\
+  -H "Authorization: Bearer at_mcp_••••••••••••" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "jsonrpc": "2.0",
+    "method": "tools/list",
+    "id": 1
+  }'`}</pre>
+            <p className="mt-2 text-xs text-gray-400">Every call is authenticated, policy-checked, and written to the immutable audit log automatically.</p>
+          </div>
+        </div>
+      </div>
+
       {/* Modals */}
       {showIssue && (
         <IssueTokenModal

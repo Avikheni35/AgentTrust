@@ -1,4 +1,10 @@
+import csv
+import io
+from datetime import datetime
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,3 +90,59 @@ async def verify(
 ):
     valid = await verify_chain(db, tenant_id=user.tenant_id)
     return {"tenant_id": user.tenant_id, "chain_valid": valid}
+
+
+@router.get("/export")
+async def export_audit(
+    format: Literal["csv"] = Query("csv"),
+    start: datetime | None = Query(None),
+    end: datetime | None = Query(None),
+    event_type: str | None = Query(None),
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Export audit events as CSV with chain integrity column."""
+    stmt = (
+        select(AuditEvent)
+        .where(AuditEvent.tenant_id == user.tenant_id)
+        .order_by(AuditEvent.created_at)
+    )
+    if start:
+        stmt = stmt.where(AuditEvent.created_at >= start)
+    if end:
+        stmt = stmt.where(AuditEvent.created_at <= end)
+    if event_type:
+        stmt = stmt.where(AuditEvent.event_type == event_type)
+
+    result = await db.execute(stmt)
+    events = result.scalars().all()
+
+    # Verify chain integrity once for the whole export
+    chain_valid = await verify_chain(db, tenant_id=user.tenant_id, limit=len(events) + 1)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "id", "event_type", "user_id", "agent_id", "run_id",
+        "workflow", "latency_ms", "created_at", "event_hash", "chain_integrity",
+    ])
+    for ev in events:
+        writer.writerow([
+            ev.id,
+            ev.event_type,
+            ev.user_id or "",
+            ev.agent_id or "",
+            ev.run_id or "",
+            ev.workflow or "",
+            ev.latency_ms if ev.latency_ms is not None else "",
+            ev.created_at.isoformat() if ev.created_at else "",
+            ev.event_hash or "",
+            "VALID" if chain_valid else "TAMPERED",
+        ])
+
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=audit-export.csv"},
+    )

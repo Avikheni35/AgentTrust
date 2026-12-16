@@ -56,7 +56,8 @@ export default function DashboardPage() {
   async function load() {
     if (!token) return;
     try {
-      setData(await getMetrics(token));
+      const data = await getMetrics(token);
+      setData(data);
       setError(null);
     } catch {
       setError("Failed to load metrics");
@@ -104,12 +105,11 @@ export default function DashboardPage() {
           </div>
           <div className="flex items-end gap-0.5 h-28">
             {data.queries_by_hour.map((h) => (
-              <div key={h.hour} className="flex-1 flex flex-col items-center gap-1 group relative">
+              <div key={h.hour} className="flex-1 h-full flex items-end group relative">
                 <div
                   className="w-full rounded-t bg-blue-500 transition-all duration-200 group-hover:bg-blue-400"
-                  style={{ height: `${Math.round((h.count / maxHour) * 100)}%`, minHeight: h.count ? 2 : 0 }}
+                  style={{ height: `${Math.max(Math.round((h.count / maxHour) * 100), h.count ? 3 : 0)}%` }}
                 />
-                {/* Tooltip */}
                 <div className="absolute -top-7 left-1/2 -translate-x-1/2 hidden group-hover:flex bg-slate-800 text-white text-xs rounded px-1.5 py-0.5 whitespace-nowrap z-10">
                   {h.hour}: {h.count}
                 </div>
@@ -141,12 +141,12 @@ export default function DashboardPage() {
           <h2 className="text-sm font-semibold text-slate-700 mb-4">7-day query trend</h2>
           <div className="flex items-end gap-1 h-20">
             {data.queries_by_day.map((d) => (
-              <div key={d.day} className="flex-1 flex flex-col items-center gap-1">
+              <div key={d.day} className="flex-1 h-full flex flex-col items-center justify-end gap-1">
                 <div
                   className="w-full rounded-t bg-violet-500"
-                  style={{ height: `${Math.round((d.count / maxDay) * 100)}%`, minHeight: d.count ? 2 : 0 }}
+                  style={{ height: `${Math.max(Math.round((d.count / maxDay) * 100), d.count ? 4 : 0)}%` }}
                 />
-                <span className="text-xs text-slate-400">{d.day}</span>
+                <span className="text-xs text-slate-400 shrink-0">{d.day}</span>
               </div>
             ))}
           </div>

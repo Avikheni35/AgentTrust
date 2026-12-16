@@ -1,4 +1,4 @@
-import type { Agent, AgentRun, ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, CheckpointRecord, Document, ExternalAgent, IdentityProvider, McpToken, McpTokenCreated, QueryResponse } from "./types";
+import type { Agent, AgentGroup, AgentRun, ApprovalTask, AuditEvent, AuthAdapter, AuthProvider, CheckpointRecord, Document, ExternalAgent, GroupRun, IdentityProvider, McpToken, McpTokenCreated, QueryResponse } from "./types";
 
 const BASE = "/api";
 
@@ -349,6 +349,94 @@ export async function verifyAuditChain(token: string) {
   return request<{ chain_valid: boolean }>("/audit/verify", token);
 }
 
+export async function exportAuditCsv(
+  token: string,
+  params?: { start?: string; end?: string; event_type?: string }
+): Promise<Blob> {
+  const qs = new URLSearchParams({ format: "csv", ...(params ?? {}) });
+  const res = await fetch(`${BASE}/audit/export?${qs}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error("Export failed");
+  return res.blob();
+}
+
+// ── Webhooks ──────────────────────────────────────────────────────────────────
+
+export interface WebhookConfig {
+  id: string;
+  name: string;
+  provider: "generic" | "slack" | "teams" | "pagerduty";
+  events: string[];
+  is_active: boolean;
+  url_preview: string;
+  has_signing_secret: boolean;
+  created_by: string | null;
+  created_at: string | null;
+}
+
+export interface WebhookCreate {
+  name: string;
+  provider?: "generic" | "slack" | "teams" | "pagerduty";
+  url: string;
+  events: string[];
+  signing_secret?: string;
+}
+
+export const listWebhooks = (token: string) =>
+  request<WebhookConfig[]>("/webhooks", token);
+
+export const createWebhook = (token: string, body: WebhookCreate) =>
+  request<WebhookConfig>("/webhooks", token, { method: "POST", body: JSON.stringify(body) });
+
+export const updateWebhook = (token: string, id: string, body: Partial<WebhookCreate> & { is_active?: boolean }) =>
+  request<WebhookConfig>(`/webhooks/${id}`, token, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteWebhook = (token: string, id: string) =>
+  request<void>(`/webhooks/${id}`, token, { method: "DELETE" });
+
+export const testWebhook = (token: string, id: string) =>
+  request<{ success: boolean; http_status?: number; error?: string }>(`/webhooks/${id}/test`, token, { method: "POST" });
+
+export interface WebhookDeliveryLog {
+  id: string;
+  webhook_id: string;
+  event_type: string;
+  http_status: number | null;
+  duration_ms: number | null;
+  success: boolean;
+  error_detail: string | null;
+  payload_preview: string | null;
+  created_at: string | null;
+}
+
+export const listWebhookDeliveries = (token: string, webhookId: string, limit = 50) =>
+  request<WebhookDeliveryLog[]>(`/webhooks/${webhookId}/deliveries?limit=${limit}`, token);
+
+export const listFailedDeliveries = (token: string, limit = 50) =>
+  request<WebhookDeliveryLog[]>(`/webhooks/deliveries/failed?limit=${limit}`, token);
+
+export interface PolicySimulateRequest {
+  action: string;
+  action_data?: Record<string, unknown>;
+  user_roles?: string[];
+  user_department?: string;
+  user_region?: string;
+}
+
+export interface PolicySimulateResult {
+  matched: boolean;
+  decision: string;
+  reason: string;
+  approver_role: string | null;
+}
+
+export const simulatePolicy = (token: string, policyId: string, body: PolicySimulateRequest) =>
+  request<PolicySimulateResult>(`/policies/${policyId}/simulate`, token, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
 // ── Universal Auth Providers ──────────────────────────────────────────────────
 
 export const listAuthProviders = (token: string) =>
@@ -456,4 +544,50 @@ export async function listCheckpoints(token: string, agentId?: string): Promise<
 
 export async function getCheckpoint(token: string, checkpointId: string): Promise<CheckpointRecord> {
   return request(`/checkpoint/${checkpointId}`, token);
+}
+
+// ── Agent Groups ──────────────────────────────────────────────────────────────
+
+export async function listAgentGroups(token: string): Promise<AgentGroup[]> {
+  return request("/agent-groups", token);
+}
+
+export async function createAgentGroup(token: string, body: { name: string; description?: string }): Promise<AgentGroup> {
+  return request("/agent-groups", token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function getAgentGroup(token: string, id: string): Promise<AgentGroup> {
+  return request(`/agent-groups/${id}`, token);
+}
+
+export async function deleteAgentGroup(token: string, id: string): Promise<void> {
+  await request(`/agent-groups/${id}`, token, { method: "DELETE" });
+}
+
+export async function addGroupMember(token: string, groupId: string, body: { agent_id: string; role: "coordinator" | "specialist" }): Promise<AgentGroup> {
+  return request(`/agent-groups/${groupId}/members`, token, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function updateMemberRole(token: string, groupId: string, agentId: string, role: "coordinator" | "specialist"): Promise<void> {
+  await request(`/agent-groups/${groupId}/members/${agentId}`, token, { method: "PATCH", body: JSON.stringify({ role }) });
+}
+
+export async function removeGroupMember(token: string, groupId: string, agentId: string): Promise<void> {
+  await request(`/agent-groups/${groupId}/members/${agentId}`, token, { method: "DELETE" });
+}
+
+export async function runAgentGroup(token: string, groupId: string, task: string): Promise<GroupRun> {
+  const stub = await request<{ id: string; status: string; group_id: string }>(
+    `/agent-groups/${groupId}/run`, token, { method: "POST", body: JSON.stringify({ task }) }
+  );
+  // 202 Accepted — fetch the newly-created run record so the caller gets a full GroupRun
+  return request<GroupRun>(`/agent-groups/${groupId}/runs/${stub.id}`, token);
+}
+
+export async function listGroupRuns(token: string, groupId: string, limit = 10): Promise<GroupRun[]> {
+  return request(`/agent-groups/${groupId}/runs?limit=${limit}`, token);
+}
+
+export async function getGroupRun(token: string, groupId: string, runId: string): Promise<GroupRun> {
+  return request(`/agent-groups/${groupId}/runs/${runId}`, token);
 }

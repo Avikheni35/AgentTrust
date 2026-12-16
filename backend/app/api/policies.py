@@ -9,7 +9,7 @@ from typing import Any
 from app.auth.dependencies import UserContext, get_current_user
 from app.db.database import get_db
 from app.db.models import Policy
-from app.policies.engine import PolicyDecision, evaluate as policy_evaluate
+from app.policies.engine import PolicyDecision, evaluate as policy_evaluate, simulate_policy
 
 router = APIRouter(prefix="/policies", tags=["Policies"])
 
@@ -188,6 +188,32 @@ async def evaluate_policy(
         "reason": result.reason,
         "approver_role": result.approver_role,
     }
+
+
+class SimulateRequest(BaseModel):
+    action: str
+    action_data: dict[str, Any] = {}
+    user_roles: list[str] = []
+    user_department: str | None = None
+    user_region: str | None = None
+
+
+@router.post("/{policy_id}/simulate")
+async def simulate_policy_route(
+    policy_id: str,
+    body: SimulateRequest,
+    user: UserContext = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dry-run a policy against sample inputs without activating it or writing audit events."""
+    _require_admin(user)
+    result = await db.execute(
+        select(Policy).where(Policy.id == policy_id, Policy.tenant_id == user.tenant_id)
+    )
+    policy = result.scalar_one_or_none()
+    if not policy:
+        raise HTTPException(status_code=404, detail="Policy not found")
+    return simulate_policy(policy, body.action, body.action_data, body.user_roles, body.user_department, body.user_region)
 
 
 def _serialize(p: Policy) -> dict:

@@ -11,9 +11,9 @@ from slowapi.util import get_remote_address
 from sqlalchemy import select
 
 from app.api import (
-    admin, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel, checkpoint,
-    connectors, documents, external_agents, identity_providers, mcp_gateway, mcp_tokens, metrics, policies,
-    policy_bundle, query, saml, setup,
+    admin, agent_groups, agents, approvals, audit, auth, auth_adapters, auth_providers, bridge, bridge_tunnel,
+    checkpoint, connectors, documents, external_agents, identity_providers, mcp_gateway, mcp_tokens, metrics,
+    policies, policy_bundle, query, saml, setup, webhooks,
 )
 from app.auth.jwt_service import hash_password
 from app.config import settings
@@ -110,6 +110,7 @@ app.include_router(bridge_tunnel.router, prefix="/v1")
 app.include_router(mcp_gateway.router, prefix="/v1")
 app.include_router(policy_bundle.router, prefix="/v1")
 app.include_router(agents.router, prefix="/v1")
+app.include_router(agent_groups.router, prefix="/v1")
 app.include_router(documents.router, prefix="/v1")
 app.include_router(approvals.router, prefix="/v1")
 app.include_router(audit.router, prefix="/v1")
@@ -122,6 +123,7 @@ app.include_router(external_agents.router, prefix="/v1")
 app.include_router(checkpoint.router, prefix="/v1")
 app.include_router(setup.router, prefix="/v1")
 app.include_router(metrics.router, prefix="/v1")
+app.include_router(webhooks.router, prefix="/v1")
 
 
 @app.get("/health")

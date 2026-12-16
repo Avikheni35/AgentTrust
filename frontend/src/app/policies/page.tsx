@@ -1,9 +1,9 @@
 "use client";
 
 import clsx from "clsx";
-import { Loader2, Plus, Pencil, Trash2, ShieldAlert, ToggleLeft, ToggleRight } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, PlayCircle, Plus, Pencil, Trash2, ShieldAlert, ToggleLeft, ToggleRight } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createPolicy, deletePolicy, listPolicies, updatePolicy } from "@/lib/api";
+import { createPolicy, deletePolicy, listPolicies, simulatePolicy, updatePolicy, type PolicySimulateResult } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { Policy, PolicyCondition } from "@/lib/types";
 
@@ -36,6 +36,8 @@ export default function PoliciesPage() {
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<Policy | null>(null);
   const [toggling, setToggling] = useState<Record<string, boolean>>({});
+  const [simulatingId, setSimulatingId] = useState<string | null>(null);
+  const [openSimulate, setOpenSimulate] = useState<string | null>(null);
 
   async function refresh() {
     if (!token) return;
@@ -135,6 +137,13 @@ export default function PoliciesPage() {
 
                 <div className="flex items-center gap-2 shrink-0">
                   <button
+                    onClick={() => setOpenSimulate(openSimulate === p.id ? null : p.id)}
+                    title="Simulate"
+                    className="rounded-lg border border-gray-200 p-1.5 text-gray-400 hover:bg-violet-50 hover:text-violet-600 transition-colors"
+                  >
+                    {openSimulate === p.id ? <ChevronUp className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
+                  </button>
+                  <button
                     onClick={() => handleToggle(p)}
                     disabled={toggling[p.id]}
                     title={p.is_active ? "Deactivate" : "Activate"}
@@ -160,6 +169,16 @@ export default function PoliciesPage() {
                   </button>
                 </div>
               </div>
+
+              {openSimulate === p.id && token && (
+                <SimulatePanel
+                  token={token}
+                  policy={p}
+                  defaultAction={p.rules.action}
+                  simulating={simulatingId === p.id}
+                  setSimulating={(v) => setSimulatingId(v ? p.id : null)}
+                />
+              )}
             </div>
           ))}
         </div>
@@ -179,6 +198,108 @@ export default function PoliciesPage() {
             setShowModal(false);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+// ── Simulate Panel ────────────────────────────────────────────────────────────
+
+function SimulatePanel({ token, policy, defaultAction, simulating, setSimulating }: {
+  token: string;
+  policy: Policy;
+  defaultAction: string;
+  simulating: boolean;
+  setSimulating: (v: boolean) => void;
+}) {
+  const [action, setAction] = useState(defaultAction);
+  const [actionDataRaw, setActionDataRaw] = useState("{}");
+  const [userRoles, setUserRoles] = useState("");
+  const [userDept, setUserDept] = useState("");
+  const [userRegion, setUserRegion] = useState("");
+  const [result, setResult] = useState<PolicySimulateResult | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function run() {
+    setResult(null);
+    setErr(null);
+    setSimulating(true);
+    try {
+      let action_data: Record<string, unknown> = {};
+      try { action_data = JSON.parse(actionDataRaw); } catch { setErr("action_data must be valid JSON"); setSimulating(false); return; }
+      const res = await simulatePolicy(token, policy.id, {
+        action: action.trim() || policy.rules.action,
+        action_data,
+        user_roles: userRoles ? userRoles.split(",").map((r) => r.trim()).filter(Boolean) : [],
+        user_department: userDept.trim() || undefined,
+        user_region: userRegion.trim() || undefined,
+      });
+      setResult(res);
+    } catch (e: unknown) {
+      setErr(e instanceof Error ? e.message : "Simulation failed");
+    } finally {
+      setSimulating(false);
+    }
+  }
+
+  const decisionColors: Record<string, string> = {
+    allow: "bg-green-50 border-green-200 text-green-800",
+    deny: "bg-red-50 border-red-200 text-red-800",
+    require_approval: "bg-amber-50 border-amber-200 text-amber-800",
+  };
+
+  return (
+    <div className="mt-3 border-t border-gray-100 pt-3">
+      <p className="mb-2 text-xs font-semibold text-violet-600 uppercase tracking-wide">Dry-run simulation</p>
+      <div className="grid grid-cols-2 gap-2 text-xs">
+        <div>
+          <label className="block text-gray-400 mb-0.5">Action</label>
+          <input value={action} onChange={(e) => setAction(e.target.value)}
+            placeholder="e.g. approve_invoice"
+            className="w-full rounded border border-gray-200 px-2 py-1 outline-none focus:border-violet-400" />
+        </div>
+        <div>
+          <label className="block text-gray-400 mb-0.5">User roles (comma-sep)</label>
+          <input value={userRoles} onChange={(e) => setUserRoles(e.target.value)}
+            placeholder="e.g. admin, finance_controller"
+            className="w-full rounded border border-gray-200 px-2 py-1 outline-none focus:border-violet-400" />
+        </div>
+        <div>
+          <label className="block text-gray-400 mb-0.5">Department</label>
+          <input value={userDept} onChange={(e) => setUserDept(e.target.value)}
+            placeholder="e.g. finance"
+            className="w-full rounded border border-gray-200 px-2 py-1 outline-none focus:border-violet-400" />
+        </div>
+        <div>
+          <label className="block text-gray-400 mb-0.5">Region</label>
+          <input value={userRegion} onChange={(e) => setUserRegion(e.target.value)}
+            placeholder="e.g. EMEA"
+            className="w-full rounded border border-gray-200 px-2 py-1 outline-none focus:border-violet-400" />
+        </div>
+        <div className="col-span-2">
+          <label className="block text-gray-400 mb-0.5">action_data (JSON)</label>
+          <textarea value={actionDataRaw} onChange={(e) => setActionDataRaw(e.target.value)}
+            rows={2}
+            className="w-full rounded border border-gray-200 px-2 py-1 font-mono outline-none focus:border-violet-400 resize-none" />
+        </div>
+      </div>
+      <div className="mt-2 flex items-center gap-3">
+        <button onClick={run} disabled={simulating}
+          className="flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-50 transition-colors">
+          {simulating ? <Loader2 className="h-3 w-3 animate-spin" /> : <PlayCircle className="h-3 w-3" />}
+          Run simulation
+        </button>
+      </div>
+      {err && <p className="mt-2 text-xs text-red-600">{err}</p>}
+      {result && (
+        <div className={clsx("mt-2 rounded-lg border px-3 py-2 text-xs", decisionColors[result.decision] ?? "bg-gray-50 border-gray-200 text-gray-700")}>
+          <span className="font-semibold uppercase">{result.matched ? "MATCH" : "NO MATCH"}</span>
+          {" · "}
+          <span className="font-semibold">{result.decision}</span>
+          {" — "}
+          {result.reason}
+          {result.approver_role && <span className="ml-1">(approver: {result.approver_role})</span>}
+        </div>
       )}
     </div>
   );

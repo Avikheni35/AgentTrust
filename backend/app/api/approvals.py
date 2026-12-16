@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from datetime import datetime, timezone
 
@@ -169,6 +170,12 @@ async def decide(
         },
     )
     await db.commit()
+    from app.api.webhooks import fire_event
+    asyncio.ensure_future(fire_event(
+        user.tenant_id, "approval_decided",
+        {"task_id": task_id, "decision": decision, "decided_by": user.email,
+         "proposed_action": str(task.proposed_action)[:200]},
+    ))
     await notify_approval_decided(
         task_id=task_id,
         tenant_id=user.tenant_id,

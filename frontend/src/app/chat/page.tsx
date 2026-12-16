@@ -1,11 +1,11 @@
 "use client";
 
-import { BookOpen, Clock, Loader2, RefreshCw, Send, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { BookOpen, ChevronDown, Clock, Loader2, RefreshCw, Send, ShieldAlert, ShieldCheck, X, Zap } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { listMyRequests, query as apiQuery } from "@/lib/api";
+import { listMyRequests, query as apiQuery, listAgents, runAgent } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import type { ApprovalTask } from "@/lib/types";
+import type { ApprovalTask, Agent } from "@/lib/types";
 import type { ChatMessage, Citation } from "@/lib/types";
 
 const nextId = () => crypto.randomUUID();
@@ -48,6 +48,9 @@ function ChatPage() {
   const [loading, setLoading] = useState(false);
   const [activeCitations, setActiveCitations] = useState<Citation[] | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<ApprovalTask[]>([]);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [selectedAgent, setSelectedAgent] = useState<Agent | null>(null);
+  const [agentDropdownOpen, setAgentDropdownOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const loaded = useRef(false);
 
@@ -58,6 +61,12 @@ function ChatPage() {
     const history = loadHistory(userEmail ?? undefined);
     if (history.length > 0) setMessages(history);
   }, [userEmail]);
+
+  // Load agents for the selector
+  useEffect(() => {
+    if (!token) return;
+    listAgents(token).then((list) => setAgents(list.filter((a) => a.is_active))).catch(() => {});
+  }, [token]);
 
   // Persist on change
   useEffect(() => {
@@ -131,23 +140,45 @@ function ChatPage() {
     setLoading(true);
 
     try {
-      const res = await apiQuery(token, question, { approvedTaskId });
-      const assistantMsg: ChatMessage = {
-        id: nextId(),
-        role: "assistant",
-        content: res.answer,
-        citations: res.citations,
-        filtered: res.unauthorized_sources_filtered,
-        latency_ms: res.latency_ms,
-        timestamp: new Date(),
-        approval_required: res.approval_required,
-        approval_task_id: res.approval_task_id ?? undefined,
-        policy_name: res.policy_name ?? undefined,
-        // Store original question so the Retry button can re-submit it
-        pending_question: res.approval_required ? question : undefined,
-      };
+      let assistantMsg: ChatMessage;
+
+      if (selectedAgent) {
+        // Route through agent orchestrator — has live tools
+        const t0 = Date.now();
+        const res = await runAgent(token, selectedAgent.id, { request: question });
+        const latency = Date.now() - t0;
+        const isPending = res.status === "pending_approval";
+        assistantMsg = {
+          id: nextId(),
+          role: "assistant",
+          content: res.answer ?? (isPending ? "This action requires approval before I can complete it." : "No answer returned."),
+          timestamp: new Date(),
+          latency_ms: latency,
+          approval_required: isPending,
+          approval_task_id: res.approval_task_id ?? undefined,
+          pending_question: isPending ? question : undefined,
+          citations: [],
+        };
+      } else {
+        // Plain RAG query
+        const res = await apiQuery(token, question, { approvedTaskId });
+        assistantMsg = {
+          id: nextId(),
+          role: "assistant",
+          content: res.answer,
+          citations: res.citations,
+          filtered: res.unauthorized_sources_filtered,
+          latency_ms: res.latency_ms,
+          timestamp: new Date(),
+          approval_required: res.approval_required,
+          approval_task_id: res.approval_task_id ?? undefined,
+          policy_name: res.policy_name ?? undefined,
+          pending_question: res.approval_required ? question : undefined,
+        };
+        if (res.citations.length > 0) setActiveCitations(res.citations);
+      }
+
       setMessages((prev) => [...prev, assistantMsg]);
-      if (res.citations.length > 0) setActiveCitations(res.citations);
     } catch (err: unknown) {
       const errorMsg: ChatMessage = {
         id: nextId(),
@@ -179,19 +210,70 @@ function ChatPage() {
       {/* Chat column */}
       <div className="flex flex-1 flex-col min-w-0">
         {/* Header */}
-        <div className="border-b border-gray-200 bg-white px-6 py-4 flex items-center justify-between">
-          <div>
+        <div className="border-b border-gray-200 bg-white px-6 py-4 flex items-center justify-between gap-4">
+          <div className="min-w-0">
             <h1 className="text-lg font-semibold text-gray-900">Ask AI</h1>
             <p className="text-sm text-gray-500">Ask questions across your authorized enterprise systems</p>
           </div>
-          {messages.length > 0 && (
-            <button
-              onClick={() => { setMessages([]); saveHistory([]); setActiveCitations(null); }}
-              className="text-xs text-gray-400 hover:text-gray-600 transition-colors"
-            >
-              Clear history
-            </button>
-          )}
+
+          <div className="flex items-center gap-3 shrink-0">
+            {/* Agent selector */}
+            {agents.length > 0 && (
+              <div className="relative">
+                <button
+                  onClick={() => setAgentDropdownOpen((o) => !o)}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                    selectedAgent
+                      ? "border-blue-300 bg-blue-50 text-blue-700"
+                      : "border-gray-200 bg-white text-gray-600 hover:border-gray-300"
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                  <span className="max-w-[140px] truncate">
+                    {selectedAgent ? selectedAgent.name : "RAG mode"}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                </button>
+
+                {agentDropdownOpen && (
+                  <div className="absolute right-0 top-full mt-1 z-20 w-56 rounded-xl border border-gray-200 bg-white shadow-lg overflow-hidden">
+                    <button
+                      onClick={() => { setSelectedAgent(null); setAgentDropdownOpen(false); }}
+                      className={`w-full flex items-center gap-2 px-4 py-2.5 text-sm text-left hover:bg-gray-50 ${!selectedAgent ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-700"}`}
+                    >
+                      <BookOpen className="h-4 w-4 opacity-60" />
+                      RAG mode (documents only)
+                    </button>
+                    <div className="border-t border-gray-100" />
+                    {agents.map((a) => (
+                      <button
+                        key={a.id}
+                        onClick={() => { setSelectedAgent(a); setAgentDropdownOpen(false); }}
+                        className={`w-full flex items-center gap-2 px-4 py-2.5 text-sm text-left hover:bg-gray-50 ${selectedAgent?.id === a.id ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-700"}`}
+                      >
+                        <Zap className="h-4 w-4 opacity-60" />
+                        <span className="truncate">{a.name}</span>
+                        <span className={`ml-auto shrink-0 text-xs rounded-full px-1.5 py-0.5 ${
+                          a.risk_class === "high" ? "bg-red-100 text-red-600" :
+                          a.risk_class === "medium" ? "bg-amber-100 text-amber-600" :
+                          "bg-green-100 text-green-600"
+                        }`}>{a.risk_class}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {messages.length > 0 && (
+              <button
+                onClick={() => { setMessages([]); saveHistory([]); setActiveCitations(null); }}
+                className="text-xs text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                Clear history
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Approved-task banner — fallback if history was cleared */}
@@ -237,7 +319,7 @@ function ChatPage() {
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto scrollbar-thin px-6 py-4 space-y-4">
-          {messages.length === 0 && <EmptyState onExampleClick={(q) => { setInput(q); }} />}
+          {messages.length === 0 && <EmptyState onExampleClick={(q) => { setInput(q); }} agentName={selectedAgent?.name} />}
 
           {messages.map((msg) => (
             <MessageBubble
@@ -251,7 +333,7 @@ function ChatPage() {
           {loading && (
             <div className="flex items-center gap-2 text-sm text-gray-500">
               <Loader2 className="h-4 w-4 animate-spin" />
-              Searching authorized sources…
+              {selectedAgent ? `${selectedAgent.name} is working…` : "Searching authorized sources…"}
             </div>
           )}
           <div ref={bottomRef} />
@@ -264,7 +346,7 @@ function ChatPage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask a question across your systems…"
+              placeholder={selectedAgent ? `Ask ${selectedAgent.name} anything…` : "Ask a question across your systems…"}
               disabled={loading}
               className="flex-1 rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm shadow-sm outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-50"
             />
@@ -288,13 +370,20 @@ function ChatPage() {
   );
 }
 
-function EmptyState({ onExampleClick }: { onExampleClick: (q: string) => void }) {
-  const examples = [
-    "What is the data protection policy?",
-    "Can I install software on my work laptop?",
-    "What are the remote work security rules?",
-    "How do I report a security incident?",
-  ];
+function EmptyState({ onExampleClick, agentName }: { onExampleClick: (q: string) => void; agentName?: string }) {
+  const examples = agentName
+    ? [
+        "Which tables are available right now?",
+        "What are the top selling items this week?",
+        "Show me today's pending orders",
+        "Which staff are on shift tonight?",
+      ]
+    : [
+        "What is the data protection policy?",
+        "Can I install software on my work laptop?",
+        "What are the remote work security rules?",
+        "How do I report a security incident?",
+      ];
   return (
     <div className="flex flex-col items-center justify-center py-20 text-center">
       <div className="mb-4 rounded-full bg-blue-50 p-4">

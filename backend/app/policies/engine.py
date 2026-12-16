@@ -85,6 +85,36 @@ def _policy_matches(policy: Policy, action: str, action_data: dict, user: UserCo
     return True
 
 
+def simulate_policy(
+    policy: "Policy",
+    action: str,
+    action_data: dict,
+    user_roles: list[str],
+    user_department: str | None = None,
+    user_region: str | None = None,
+) -> dict:
+    """Pure simulation — no DB, no audit events. Returns what would happen if this policy were evaluated."""
+    class _Sim:
+        roles = user_roles
+        department = user_department
+        region = user_region
+
+    matched = _policy_matches(policy, action, action_data, _Sim())  # type: ignore[arg-type]
+    if matched:
+        return {
+            "matched": True,
+            "decision": policy.decision,
+            "reason": f"Policy '{policy.name}' would match",
+            "approver_role": policy.approver_role,
+        }
+    return {
+        "matched": False,
+        "decision": "allow",
+        "reason": f"Policy '{policy.name}' would not match — default allow",
+        "approver_role": None,
+    }
+
+
 async def evaluate(
     db: AsyncSession,
     action: str,

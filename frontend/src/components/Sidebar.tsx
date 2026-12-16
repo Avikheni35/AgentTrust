@@ -19,6 +19,8 @@ import {
   Sun,
   Unplug,
   UserCheck,
+  Users,
+  Webhook,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
@@ -33,6 +35,7 @@ const nav = [
   { href: "/approvals",  label: "Approvals",   icon: ClipboardList },
   { href: "/documents",  label: "Documents",   icon: FileText },
   { href: "/agents",          label: "Agents",         icon: Bot },
+  { href: "/agent-groups",    label: "Agent Teams",    icon: Users },
   { href: "/external-agents", label: "External Agents", icon: Link2 },
   { href: "/connectors",      label: "Connectors",      icon: Unplug },
   { href: "/tools",      label: "Bridge Tools", icon: Wrench },
@@ -42,6 +45,7 @@ const nav = [
   { href: "/policies",        label: "Policies",       icon: ShieldAlert },
   { href: "/access-control", label: "Access Control", icon: ShieldOff },
   { href: "/audit",           label: "Audit Log",      icon: LayoutDashboard },
+  { href: "/webhooks",        label: "Webhooks",       icon: Webhook },
 ];
 
 const UPLOAD_ROLES = new Set(["admin", "it_admin", "hr_manager", "finance_controller", "procurement_manager"]);
@@ -82,6 +86,7 @@ export function Sidebar() {
   const visibleNav = nav.filter(({ href }) => {
     if (href === "/documents") return canUpload;
     if (href === "/agents") return canConnectors;
+    if (href === "/agent-groups") return canConnectors;
     if (href === "/external-agents") return canConnectors;
     if (href === "/connectors") return canConnectors;
     if (href === "/tools") return canConnectors;
@@ -90,6 +95,7 @@ export function Sidebar() {
     if (href === "/authentication") return canPolicies;
     if (href === "/policies") return canPolicies;
     if (href === "/access-control") return canPolicies;
+    if (href === "/webhooks") return canPolicies;
     return true;
   });
 

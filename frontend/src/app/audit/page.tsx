@@ -3,7 +3,7 @@
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, Loader2, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
-import { listAuditEvents, verifyAuditChain } from "@/lib/api";
+import { exportAuditCsv, listAuditEvents, verifyAuditChain } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { AuditEvent } from "@/lib/types";
 
@@ -32,6 +32,7 @@ export default function AuditPage() {
   const [chainValid, setChainValid] = useState<boolean | null>(null);
   const [filter, setFilter] = useState("all");
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [page, setPage] = useState(0);
   const PAGE = 50;
 
@@ -55,6 +56,26 @@ export default function AuditPage() {
     setChainValid(res.chain_valid);
   }
 
+  async function handleExport() {
+    if (!token) return;
+    setExporting(true);
+    try {
+      const blob = await exportAuditCsv(token, {
+        event_type: filter === "all" ? undefined : filter,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `audit-export-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error("Export failed:", e);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
     <div className="max-w-5xl mx-auto px-6 py-8">
       {/* Header */}
@@ -73,6 +94,13 @@ export default function AuditPage() {
               Chain {chainValid ? "valid" : "INVALID"}
             </span>
           )}
+          <button
+            onClick={handleExport}
+            disabled={exporting}
+            className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+          >
+            {exporting ? "Exporting…" : "Export CSV"}
+          </button>
           <button
             onClick={handleVerify}
             className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"

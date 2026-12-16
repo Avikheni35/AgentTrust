@@ -51,15 +51,14 @@ async def _fetch_raw_metrics(tid: str, db: AsyncSession) -> dict:
     )
     approval_required_today: int = pa_count.scalar() or 0
 
-    avg_lat = await db.execute(
-        text(
-            "SELECT AVG((payload->>'latency_ms')::int) "
-            "FROM audit_events "
-            "WHERE tenant_id = :tid AND event_type = 'query' "
-            "AND created_at >= :since"
-        ).bindparams(tid=tid, since=since_24h)
+    lat_result = await db.execute(
+        select(func.avg(AuditEvent.latency_ms)).where(
+            AuditEvent.tenant_id == tid,
+            AuditEvent.latency_ms.is_not(None),
+            AuditEvent.created_at >= since_24h,
+        )
     )
-    avg_latency_ms: int = int(avg_lat.scalar() or 0)
+    avg_latency_ms: int = int(lat_result.scalar() or 0)
 
     pend = await db.execute(
         select(func.count()).where(

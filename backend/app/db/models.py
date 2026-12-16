@@ -226,6 +226,7 @@ class AuditEvent(Base):
     event_type: Mapped[str] = mapped_column(String(100), nullable=False)
     workflow: Mapped[str] = mapped_column(String(100), nullable=True)
     payload: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     previous_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     event_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -469,6 +470,89 @@ class MCPToken(Base):
     tenant: Mapped["Tenant"] = relationship()
 
 
+# ── AgentGroup ────────────────────────────────────────────────────────────────
+
+class AgentGroup(Base):
+    """A named team of agents that collaborate on tasks."""
+    __tablename__ = "agent_groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    members: Mapped[list["AgentGroupMember"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+    runs: Mapped[list["GroupRun"]] = relationship(
+        back_populates="group", cascade="all, delete-orphan"
+    )
+
+
+class AgentGroupMember(Base):
+    """Membership of an agent in a group, with a role."""
+    __tablename__ = "agent_group_members"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("agent_groups.id"), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(36), ForeignKey("agents.id"), nullable=False)
+    # coordinator = plans and synthesizes; specialist = executes delegated subtasks
+    role: Mapped[str] = mapped_column(
+        Enum("coordinator", "specialist", name="group_member_role_enum"), default="specialist"
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (UniqueConstraint("group_id", "agent_id"),)
+
+    group: Mapped["AgentGroup"] = relationship(back_populates="members")
+    agent: Mapped["Agent"] = relationship()
+
+
+class GroupRun(Base):
+    """A single execution of a task across an agent group."""
+    __tablename__ = "group_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    group_id: Mapped[str] = mapped_column(String(36), ForeignKey("agent_groups.id"), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), nullable=False)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(50), default="running")  # running|completed|failed
+    final_answer: Mapped[str] = mapped_column(Text, nullable=True)
+    subtask_runs: Mapped[list] = mapped_column(JSON, default=list)  # [{agent_id, run_id, task, status}]
+    error: Mapped[str] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    group: Mapped["AgentGroup"] = relationship(back_populates="runs")
+    messages: Mapped[list["AgentMessage"]] = relationship(
+        back_populates="group_run", cascade="all, delete-orphan", order_by="AgentMessage.sequence"
+    )
+
+
+class AgentMessage(Base):
+    """An inter-agent message within a GroupRun (coordinator <-> specialists)."""
+    __tablename__ = "agent_messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    group_run_id: Mapped[str] = mapped_column(String(36), ForeignKey("group_runs.id"), nullable=False)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    from_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    from_agent_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    to_agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    to_agent_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # task_plan | subtask_request | subtask_result | synthesis
+    message_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    group_run: Mapped["GroupRun"] = relationship(back_populates="messages")
+
+
 # ── ExternalAgent ─────────────────────────────────────────────────────────────
 
 class ExternalAgent(Base):
@@ -533,3 +617,47 @@ class Checkpoint(Base):
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
 
     external_agent: Mapped["ExternalAgent"] = relationship(back_populates="checkpoints")
+
+
+# ── WebhookConfig ─────────────────────────────────────────────────────────────
+
+class WebhookConfig(Base):
+    """Outbound webhook destinations for audit/approval events."""
+    __tablename__ = "webhook_configs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # generic | slack | teams | pagerduty
+    provider: Mapped[str] = mapped_column(String(50), default="generic", nullable=False)
+    # List of event types to forward, e.g. ["approval_required", "approval_decided", "query_denied"]
+    events: Mapped[list] = mapped_column(JSON, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # url and optional signing secret stored encrypted
+    secrets: Mapped[dict] = mapped_column(EncryptedJSON, default=dict)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    delivery_logs: Mapped[list["WebhookDeliveryLog"]] = relationship(
+        back_populates="webhook", cascade="all, delete-orphan"
+    )
+
+
+class WebhookDeliveryLog(Base):
+    """Delivery attempt record for every outbound webhook dispatch."""
+    __tablename__ = "webhook_delivery_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    webhook_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("webhook_configs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    success: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload_preview: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    webhook: Mapped["WebhookConfig"] = relationship(back_populates="delivery_logs")

@@ -276,6 +276,61 @@ export interface CheckpointRecord {
   decided_at: string | null;
 }
 
+// ── Agent Groups ──────────────────────────────────────────────────────────────
+
+export interface AgentGroupMember {
+  id: string;
+  agent_id: string;
+  agent_name: string | null;
+  agent_purpose: string | null;
+  agent_risk_class: "low" | "medium" | "high" | null;
+  role: "coordinator" | "specialist";
+  added_at: string | null;
+}
+
+export interface AgentGroup {
+  id: string;
+  name: string;
+  description: string | null;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string | null;
+  members: AgentGroupMember[];
+}
+
+export interface AgentMessageRecord {
+  id: string;
+  from_agent_id: string | null;
+  from_agent_name: string | null;
+  to_agent_id: string | null;
+  to_agent_name: string | null;
+  message_type: "subtask_request" | "subtask_result" | "synthesis";
+  content: string;
+  sequence: number;
+  created_at: string | null;
+}
+
+export interface GroupRun {
+  id: string;
+  group_id: string;
+  task: string;
+  status: "running" | "completed" | "failed";
+  final_answer: string | null;
+  subtask_runs: {
+    agent_id: string;
+    agent_name: string;
+    run_id: string;
+    task: string;
+    status: string;
+    answer: string;
+    round?: number;
+  }[];
+  error: string | null;
+  created_at: string | null;
+  completed_at: string | null;
+  messages?: AgentMessageRecord[];
+}
+
 export interface AuditEvent {
   id: string;
   run_id: string | null;
@@ -284,6 +339,7 @@ export interface AuditEvent {
   event_type: string;
   workflow: string | null;
   payload: Record<string, unknown>;
+  latency_ms: number | null;
   event_hash: string;
   created_at: string;
 }

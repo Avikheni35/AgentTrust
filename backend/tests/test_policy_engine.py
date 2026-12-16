@@ -36,6 +36,11 @@ def _policy(db_id, name, decision, conditions, priority=10, approver_role=None, 
     )
 
 
+# Each test that evaluates policies gets its own tenant so committed rows don't bleed across tests.
+def _tid(suffix: str) -> str:
+    return f"isolated-{suffix}"
+
+
 # ── Basic allow / deny ─────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -100,15 +105,16 @@ async def test_user_role_in_condition(db):
 
 @pytest.mark.asyncio
 async def test_user_department_condition(db):
+    tid = _tid("dept")
     db.add(_policy("p5", "Finance only", "deny", [
         {"source": "user", "field": "department", "operator": "not_equals", "value": "finance"},
-    ]))
+    ], tenant_id=tid))
     await db.commit()
 
-    result = await evaluate(db, "test_action", {}, _user(department="engineering"))
+    result = await evaluate(db, "test_action", {}, _user(department="engineering", tenant_id=tid))
     assert result.decision == PolicyDecision.DENY
 
-    result2 = await evaluate(db, "test_action", {}, _user(department="finance"))
+    result2 = await evaluate(db, "test_action", {}, _user(department="finance", tenant_id=tid))
     assert result2.decision == PolicyDecision.ALLOW
 
 
@@ -157,13 +163,15 @@ async def test_higher_priority_wins(db):
 ])
 @pytest.mark.asyncio
 async def test_operators(db, operator, field_value, rule_value, expected_match):
+    import hashlib, json
+    tid = _tid(hashlib.md5(f"{operator}{field_value}{rule_value}".encode()).hexdigest()[:8])
     policy_id = f"op_{operator}_{field_value}_{rule_value}"
     db.add(_policy(policy_id, f"op_{operator}", "deny", [
         {"source": "action_data", "field": "val", "operator": operator, "value": rule_value},
-    ]))
+    ], tenant_id=tid))
     await db.commit()
 
-    result = await evaluate(db, "test_action", {"val": field_value}, _user())
+    result = await evaluate(db, "test_action", {"val": field_value}, _user(tenant_id=tid))
     if expected_match:
         assert result.decision == PolicyDecision.DENY
     else:

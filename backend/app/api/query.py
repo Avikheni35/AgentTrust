@@ -1,3 +1,4 @@
+import asyncio
 import json
 import time
 import uuid
@@ -315,6 +316,11 @@ async def query(
             payload={"question": body.question, "policy": policy_result.policy_name,
                      "reason": policy_result.reason},
         )
+        from app.api.webhooks import fire_event
+        asyncio.ensure_future(fire_event(
+            user.tenant_id, "query_denied",
+            {"user": user.email, "policy": policy_result.policy_name, "reason": policy_result.reason},
+        ))
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"Request blocked by policy '{policy_result.policy_name}': {policy_result.reason}",
@@ -479,6 +485,12 @@ async def query(
         },
     )
 
+    from app.api.webhooks import fire_event
+    asyncio.ensure_future(fire_event(
+        user.tenant_id, "query_completed",
+        {"user": user.email, "latency_ms": latency_ms, "chunks_used": len(chunks),
+         "tool_calls": len(tool_calls_made)},
+    ))
     return QueryResponse(
         answer=answer,
         citations=citations,

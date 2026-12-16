@@ -37,3 +37,13 @@ Thumbs.db
 *.tgz
 *.pdf
 config-backup/
+
+# Local agent / AI tooling config
+.claude/
+
+# Local env overrides
+frontend/.env.local
+
+# Python runtime caches
+backend/.cache/
+backend/.local/

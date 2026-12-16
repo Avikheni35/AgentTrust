@@ -36,13 +36,12 @@ def test_hashes_are_unique():
 # ── JWT creation & decoding ────────────────────────────────────────────────────
 
 def test_create_and_decode_token():
-    payload = {
-        "sub": "user-id-123",
-        "email": "alice@example.com",
-        "roles": ["admin"],
-        "tenant_id": "tenant-abc",
-    }
-    token = create_access_token(payload)
+    token = create_access_token(
+        user_id="user-id-123",
+        email="alice@example.com",
+        roles=["admin"],
+        tenant_id="tenant-abc",
+    )
     decoded = decode_token(token)
 
     assert decoded["sub"] == "user-id-123"
@@ -52,7 +51,7 @@ def test_create_and_decode_token():
 
 
 def test_token_contains_expiry():
-    token = create_access_token({"sub": "u1", "email": "u@x.com"})
+    token = create_access_token(user_id="u1", email="u@x.com", roles=[], tenant_id="t1")
     decoded = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
     assert "exp" in decoded
     assert decoded["exp"] > time.time()
@@ -60,7 +59,7 @@ def test_token_contains_expiry():
 
 def test_tampered_token_raises():
     from jose import JWTError
-    token = create_access_token({"sub": "u1", "email": "u@x.com"})
+    token = create_access_token(user_id="u1", email="u@x.com", roles=[], tenant_id="t1")
     tampered = token[:-5] + "XXXXX"
     with pytest.raises(JWTError):
         decode_token(tampered)
@@ -82,13 +81,12 @@ def test_token_signed_with_wrong_key_raises():
 
 def test_roles_survive_round_trip():
     roles = ["admin", "finance_controller", "support_agent"]
-    token = create_access_token({"sub": "u1", "email": "u@x.com", "roles": roles})
+    token = create_access_token(user_id="u1", email="u@x.com", roles=roles, tenant_id="t1")
     decoded = decode_token(token)
     assert decoded["roles"] == roles
 
 
 def test_missing_roles_defaults_gracefully():
-    token = create_access_token({"sub": "u1", "email": "u@x.com"})
+    token = create_access_token(user_id="u1", email="u@x.com", roles=[], tenant_id="t1")
     decoded = decode_token(token)
-    # No roles key → consumer should handle None / missing gracefully
     assert "sub" in decoded
